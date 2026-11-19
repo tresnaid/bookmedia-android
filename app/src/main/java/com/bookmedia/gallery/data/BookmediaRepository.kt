@@ -57,14 +57,20 @@ class BookmediaRepository(
 
     suspend fun startMediaDownload(rowId: Long, mediaIndex: Int): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            client.post("$baseUrl/api/archives/$rowId/media/$mediaIndex/download")
+            val resp = client.post("$baseUrl/api/archives/$rowId/media/$mediaIndex/download")
+            if (resp.status.value !in 200..299) {
+                throw IllegalStateException("Failed to start media download: ${resp.status.value}")
+            }
             Unit
         }
     }
 
     suspend fun cancelMediaDownload(rowId: Long, mediaIndex: Int): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            client.post("$baseUrl/api/archives/$rowId/media/$mediaIndex/cancel")
+            val resp = client.post("$baseUrl/api/archives/$rowId/media/$mediaIndex/cancel")
+            if (resp.status.value !in 200..299) {
+                throw IllegalStateException("Failed to cancel media download: ${resp.status.value}")
+            }
             Unit
         }
     }

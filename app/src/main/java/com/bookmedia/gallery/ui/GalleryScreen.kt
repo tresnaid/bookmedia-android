@@ -317,6 +317,7 @@ fun UpdateBanner(
 @Composable
 fun GalleryScreen(viewModel: GalleryViewModel) {
     val state by viewModel.uiState.collectAsState()
+    val downloadTasks by viewModel.downloadTasks.collectAsState()
     var selectedSection by remember { mutableStateOf(MainGallerySection.MEDIA) }
     var selectedCreator by remember { mutableStateOf<String?>(null) }
     var creatorSearchQuery by remember { mutableStateOf("") }
@@ -627,7 +628,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                     selectedSection = MainGallerySection.CREATORS
                     selectedCreator = creator
                 },
-                getDownloadTask = viewModel::getTaskForMedia,
+                downloadTasks = downloadTasks,
                 onStartMediaDownload = viewModel::startMediaDownload,
                 onCancelMediaDownload = viewModel::cancelMediaDownload,
                 authToken = state.activeProfile?.token ?: viewModel.getAuthToken(),
@@ -643,7 +644,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                 cacheManager = viewModel.mediaCacheManager,
                 isFavorite = viewModel.isFavorite(readerItem.id),
                 onToggleFavorite = { viewModel.toggleFavorite(readerItem.id) },
-                getDownloadTask = viewModel::getTaskForMedia,
+                downloadTasks = downloadTasks,
                 onStartMediaDownload = viewModel::startMediaDownload,
                 onCancelMediaDownload = viewModel::cancelMediaDownload,
                 authToken = state.activeProfile?.token ?: viewModel.getAuthToken(),
@@ -1361,7 +1362,7 @@ fun MediaViewerOverlay(
     onDeleteLocalMedia: (Long) -> Unit,
     onOpenVerticalReader: (ArchiveItem) -> Unit = {},
     onSelectCreator: (String) -> Unit = {},
-    getDownloadTask: (Long, Int) -> DownloadTaskInfo? = { _, _ -> null },
+    downloadTasks: Map<String, DownloadTaskInfo> = emptyMap(),
     onStartMediaDownload: (Long, Int) -> Unit = { _, _ -> },
     onCancelMediaDownload: (Long, Int) -> Unit = { _, _ -> },
     authToken: String = "",
@@ -1434,7 +1435,7 @@ fun MediaViewerOverlay(
                         activePlayer = player
                     }
                 },
-                getDownloadTask = getDownloadTask,
+                downloadTasks = downloadTasks,
                 onStartDownload = onStartMediaDownload,
                 onCancelDownload = onCancelMediaDownload
             )
@@ -1707,7 +1708,7 @@ fun PostMediaViewer(
     isActivePost: Boolean,
     authToken: String = "",
     onActivePlayerChanged: (ExoPlayer?) -> Unit = {},
-    getDownloadTask: (Long, Int) -> DownloadTaskInfo? = { _, _ -> null },
+    downloadTasks: Map<String, DownloadTaskInfo> = emptyMap(),
     onStartDownload: (Long, Int) -> Unit = { _, _ -> },
     onCancelDownload: (Long, Int) -> Unit = { _, _ -> }
 ) {
@@ -1717,8 +1718,10 @@ fun PostMediaViewer(
     if (mediaEntries.size <= 1) {
         val entry = mediaEntries.firstOrNull() ?: CarouselMediaEntry(1, "", false, "")
         if (entry.isVideo) {
-            val task = getDownloadTask(post.id, entry.index)
-            val fallbackMediaUrl = if (entry.filename.isNotBlank()) "${baseUrl.trimEnd('/')}/media/${post.id}/${entry.filename}" else ""
+            val taskKey = "${post.id}_${entry.index}"
+            val task = downloadTasks[taskKey]
+            val resolvedFilename = entry.filename.ifBlank { task?.filename ?: "" }
+            val fallbackMediaUrl = if (resolvedFilename.isNotBlank()) "${baseUrl.trimEnd('/')}/media/${post.id}/$resolvedFilename" else ""
             VideoPlayerPage(
                 videoUrl = entry.url,
                 thumbnailUrl = entry.thumbnailUrl.ifBlank { post.resolveThumbnailUrl(baseUrl, cacheManager) },
@@ -1758,8 +1761,10 @@ fun PostMediaViewer(
                 val isEntryActive = isActivePost && innerPagerState.currentPage == page && isInnerSettled
 
                 if (entry.isVideo) {
-                    val task = getDownloadTask(post.id, entry.index)
-                    val fallbackMediaUrl = if (entry.filename.isNotBlank()) "${baseUrl.trimEnd('/')}/media/${post.id}/${entry.filename}" else ""
+                    val taskKey = "${post.id}_${entry.index}"
+                    val task = downloadTasks[taskKey]
+                    val resolvedFilename = entry.filename.ifBlank { task?.filename ?: "" }
+                    val fallbackMediaUrl = if (resolvedFilename.isNotBlank()) "${baseUrl.trimEnd('/')}/media/${post.id}/$resolvedFilename" else ""
                     VideoPlayerPage(
                         videoUrl = entry.url,
                         thumbnailUrl = entry.thumbnailUrl.ifBlank { post.resolveThumbnailUrl(baseUrl, cacheManager) },
@@ -1994,7 +1999,9 @@ fun VideoPlayerPage(
             }
 
             // Subtle, non-intrusive download controls floating at bottom
-            val isDownloading = downloadTask?.status == "downloading"
+            val isDownloading = downloadTask != null &&
+                (downloadTask.status == "downloading" || downloadTask.status == "queued" || downloadTask.status == "started") &&
+                !isTaskCompleted
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -2014,14 +2021,22 @@ fun VideoPlayerPage(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            CircularProgressIndicator(
-                                progress = { (pct / 100f).coerceIn(0f, 1f) },
-                                color = Accent,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            if (pct > 0) {
+                                CircularProgressIndicator(
+                                    progress = { (pct / 100f).coerceIn(0f, 1f) },
+                                    color = Accent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    color = Accent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                             Text(
-                                text = "$pct%${if (dlStr.isNotBlank()) " • $dlStr / $totStr" else ""}",
+                                text = if (pct > 0) "$pct%${if (dlStr.isNotBlank()) " • $dlStr / $totStr" else ""}" else if (downloadTask.status == "queued") "Queued..." else "Connecting...",
                                 color = Color.White,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -2723,7 +2738,7 @@ fun VerticalAlbumReaderScreen(
     cacheManager: MediaCacheManager,
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
-    getDownloadTask: (Long, Int) -> DownloadTaskInfo? = { _, _ -> null },
+    downloadTasks: Map<String, DownloadTaskInfo> = emptyMap(),
     onStartMediaDownload: (Long, Int) -> Unit = { _, _ -> },
     onCancelMediaDownload: (Long, Int) -> Unit = { _, _ -> },
     authToken: String = "",
@@ -2777,8 +2792,10 @@ fun VerticalAlbumReaderScreen(
                                 .background(Color.Black),
                             contentAlignment = Alignment.Center
                         ) {
-                            val task = getDownloadTask(item.id, entry.index)
-                            val fallbackMediaUrl = if (entry.filename.isNotBlank()) "${baseUrl.trimEnd('/')}/media/${item.id}/${entry.filename}" else ""
+                            val taskKey = "${item.id}_${entry.index}"
+                            val task = downloadTasks[taskKey]
+                            val resolvedFilename = entry.filename.ifBlank { task?.filename ?: "" }
+                            val fallbackMediaUrl = if (resolvedFilename.isNotBlank()) "${baseUrl.trimEnd('/')}/media/${item.id}/$resolvedFilename" else ""
                             VideoPlayerPage(
                                 videoUrl = entry.url,
                                 thumbnailUrl = entry.thumbnailUrl,

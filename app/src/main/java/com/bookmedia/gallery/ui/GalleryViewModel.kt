@@ -314,13 +314,23 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         )
         _downloadTasks.value = cur
         viewModelScope.launch {
-            repository.startMediaDownload(archiveId, mediaIndex)
-            pollDownloadStatus()
-            checkAndStartPolling()
+            val res = repository.startMediaDownload(archiveId, mediaIndex)
+            if (res.isFailure) {
+                val curMap = _downloadTasks.value.toMutableMap()
+                curMap.remove(key)
+                _downloadTasks.value = curMap
+            } else {
+                pollDownloadStatus()
+                checkAndStartPolling()
+            }
         }
     }
 
     fun cancelMediaDownload(archiveId: Long, mediaIndex: Int) {
+        val key = "${archiveId}_${mediaIndex}"
+        val cur = _downloadTasks.value.toMutableMap()
+        cur.remove(key)
+        _downloadTasks.value = cur
         viewModelScope.launch {
             repository.cancelMediaDownload(archiveId, mediaIndex)
             pollDownloadStatus()
@@ -347,16 +357,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun checkAndStartPolling() {
-        val hasActiveTasks = _downloadTasks.value.values.any { it.status == "downloading" }
+        val hasActiveTasks = _downloadTasks.value.values.any { it.status == "downloading" || it.status == "queued" || it.status == "started" }
         val anyDownloading = _rawItems.value.any { it.downloadingLocal } || hasActiveTasks
         if (anyDownloading && (pollJob == null || pollJob?.isActive == false)) {
             pollJob = viewModelScope.launch {
                 while (true) {
-                    delay(2000)
+                    delay(1500)
                     pollDownloadStatus()
                     repository.fetchArchives().onSuccess { list ->
                         _rawItems.value = list.sortedByDescending { it.id }
-                        val tasksActive = _downloadTasks.value.values.any { it.status == "downloading" }
+                        val tasksActive = _downloadTasks.value.values.any { it.status == "downloading" || it.status == "queued" || it.status == "started" }
                         if (!list.any { it.downloadingLocal } && !tasksActive) {
                             return@launch
                         }
