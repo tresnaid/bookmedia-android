@@ -116,6 +116,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1711,6 +1712,7 @@ fun PostMediaViewer(
     onCancelDownload: (Long, Int) -> Unit = { _, _ -> }
 ) {
     val mediaEntries = remember(post, baseUrl, cacheManager) { post.resolveMediaList(baseUrl, cacheManager) }
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     if (mediaEntries.size <= 1) {
         val entry = mediaEntries.firstOrNull() ?: CarouselMediaEntry(1, "", false, "")
@@ -1725,6 +1727,7 @@ fun PostMediaViewer(
                 isLocal = entry.isLocal,
                 fileSize = entry.size,
                 downloadTask = task,
+                bottomPadding = navBottom + 24.dp,
                 onStartDownload = { onStartDownload(post.id, entry.index) },
                 onCancelDownload = { onCancelDownload(post.id, entry.index) }
             )
@@ -1767,6 +1770,7 @@ fun PostMediaViewer(
                         isLocal = entry.isLocal,
                         fileSize = entry.size,
                         downloadTask = task,
+                        bottomPadding = navBottom + 56.dp,
                         onStartDownload = { onStartDownload(post.id, entry.index) },
                         onCancelDownload = { onCancelDownload(post.id, entry.index) }
                     )
@@ -1791,7 +1795,7 @@ fun PostMediaViewer(
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 85.dp)
+                    .padding(bottom = navBottom + 16.dp)
                     .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1946,6 +1950,7 @@ fun VideoPlayerPage(
     isLocal: Boolean = true,
     fileSize: Long = 0L,
     downloadTask: DownloadTaskInfo? = null,
+    bottomPadding: Dp = 60.dp,
     onStartDownload: () -> Unit = {},
     onCancelDownload: () -> Unit = {}
 ) {
@@ -1984,7 +1989,7 @@ fun VideoPlayerPage(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 80.dp)
+                    .padding(bottom = bottomPadding)
             ) {
                 if (isDownloading && downloadTask != null) {
                     val pct = downloadTask.percent.toInt().coerceIn(0, 100)
@@ -2773,6 +2778,7 @@ fun VerticalAlbumReaderScreen(
                                 isLocal = entry.isLocal,
                                 fileSize = entry.size,
                                 downloadTask = task,
+                                bottomPadding = 16.dp,
                                 onStartDownload = { onStartMediaDownload(item.id, entry.index) },
                                 onCancelDownload = { onCancelMediaDownload(item.id, entry.index) }
                             )
