@@ -18,7 +18,10 @@ data class MediaItemInfo(
     val filename: String = "",
     val type: String = "photo",
     val url: String = "",
-    @SerialName("thumbnail_url") val thumbnailUrl: String = ""
+    @SerialName("thumbnail_url") val thumbnailUrl: String = "",
+    @SerialName("is_local") val isLocal: Boolean = false,
+    val size: Long = 0L,
+    @SerialName("file_size") val fileSize: Long = 0L
 )
 
 @Serializable
@@ -33,6 +36,8 @@ data class ArchiveItem(
     @SerialName("local_url") val localUrl: String = "",
     @SerialName("local_files") val localFiles: List<LocalMediaFile> = emptyList(),
     @SerialName("stored_locally") val storedLocally: Boolean = false,
+    @SerialName("has_partial_local") val hasPartialLocal: Boolean = false,
+    @SerialName("local_count") val localCount: Int = 0,
     @SerialName("media_count") val mediaCount: Int = 1,
     @SerialName("media_items") val mediaItems: List<MediaItemInfo> = emptyList(),
     @SerialName("downloading_local") val downloadingLocal: Boolean = false,
@@ -50,8 +55,16 @@ data class ArchiveItem(
         else localFiles.filter { it.filename != "thumb.jpg" && !it.filename.startsWith("thumb_") && it.size > 0L }
     }
 
+    val isPartiallyLocal: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        hasPartialLocal || (!storedLocally && localCount > 0)
+    }
+
+    val isFullyLocal: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        storedLocally || (validLocalFiles.isNotEmpty() && validLocalFiles.size >= totalMediaCount)
+    }
+
     val hasLocalMedia: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        storedLocally || validLocalFiles.isNotEmpty() || (localUrl.isNotBlank() && !localUrl.endsWith("thumb.jpg") && localFiles.none { it.size == 0L })
+        isFullyLocal || isPartiallyLocal || validLocalFiles.isNotEmpty() || (localUrl.isNotBlank() && !localUrl.endsWith("thumb.jpg") && localFiles.none { it.size == 0L })
     }
 
     val totalMediaCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -275,28 +288,37 @@ data class ArchiveItem(
                     mi.filename.endsWith(".mkv", ignoreCase = true)
                 val cached = cacheManager?.getCachedFile(id, mi.filename)
                 val lf = localMap[mi.filename]
+                val isItemLocal = cached != null ||
+                    (lf != null && (lf.size > 0L || lf.url.isNotBlank())) ||
+                    mi.isLocal
+                val itemSize = if (cached != null) cached.length() else ((lf?.size?.takeIf { it > 0 }) ?: mi.size.takeIf { it > 0 } ?: mi.fileSize)
+
+                // For videos: ONLY set playable fullUrl if the video is actually stored locally or cached on device!
+                // If it is cloud-only, url is blank so VideoPlayerPage does NOT trigger ExoPlayer / auto-download!
                 val rawMediaUrl = when {
-                    lf != null && lf.url.isNotBlank() -> lf.url
-                    mi.url.isNotBlank() -> mi.url
-                    mi.filename.isNotBlank() -> "/media/$id/${mi.filename}"
+                    cached != null -> "file://${cached.absolutePath}"
+                    lf != null && lf.url.isNotBlank() -> resolveUrl(baseUrl, lf.url)
+                    isItemLocal && mi.url.isNotBlank() -> resolveUrl(baseUrl, mi.url)
+                    isItemLocal && mi.filename.isNotBlank() -> resolveUrl(baseUrl, "/media/$id/${mi.filename}")
+                    !isVid && mi.url.isNotBlank() -> resolveUrl(baseUrl, mi.url)
+                    !isVid && mi.filename.isNotBlank() -> resolveUrl(baseUrl, "/media/$id/${mi.filename}")
                     else -> ""
                 }
-                val fullUrl = when {
-                    cached != null -> "file://${cached.absolutePath}"
-                    rawMediaUrl.isNotBlank() -> resolveUrl(baseUrl, rawMediaUrl)
-                    else -> resolvePlayableMediaUrl(baseUrl, cacheManager).ifBlank { defaultThumb }
-                }
+
                 val itemThumb = when {
                     mi.thumbnailUrl.isNotBlank() && mi.thumbnailUrl != "/media/$id/thumb.jpg" -> resolveUrl(baseUrl, mi.thumbnailUrl)
                     idx == 0 -> defaultThumb
                     else -> "$trimmedBase/media/$id/thumb_${idx + 1}.jpg"
                 }
+
                 CarouselMediaEntry(
                     index = mi.index,
-                    url = fullUrl,
+                    url = rawMediaUrl,
                     isVideo = isVid,
                     filename = mi.filename,
-                    thumbnailUrl = itemThumb
+                    thumbnailUrl = itemThumb,
+                    isLocal = isItemLocal,
+                    size = itemSize
                 )
             }
         }
@@ -316,7 +338,9 @@ data class ArchiveItem(
                     url = fullUrl,
                     isVideo = lf.type == "video" || lf.filename.endsWith(".mp4", ignoreCase = true) || lf.filename.endsWith(".mov", ignoreCase = true),
                     filename = lf.filename,
-                    thumbnailUrl = itemThumb
+                    thumbnailUrl = itemThumb,
+                    isLocal = true,
+                    size = if (cached != null) cached.length() else lf.size
                 )
             }
         }
@@ -324,6 +348,7 @@ data class ArchiveItem(
         // Single fallback item
         val singleUrl = resolvePlayableMediaUrl(baseUrl, cacheManager)
         val defaultImgThumb = resolveThumbnailUrl(baseUrl, cacheManager).ifBlank { "$trimmedBase/media/$id/thumb.jpg" }
+        val isSingleLocal = hasLocalMedia || cacheManager?.isItemCached(id) == true
         val finalUrl = when {
             singleUrl.isNotBlank() -> singleUrl
             isImageUrl(submittedUrl) -> resolveUrl(baseUrl, submittedUrl)
@@ -336,7 +361,9 @@ data class ArchiveItem(
                 url = finalUrl,
                 isVideo = isVideo && singleUrl.isNotBlank(),
                 filename = "",
-                thumbnailUrl = defaultImgThumb
+                thumbnailUrl = defaultImgThumb,
+                isLocal = isSingleLocal,
+                size = 0L
             )
         )
     }
@@ -347,8 +374,24 @@ data class CarouselMediaEntry(
     val url: String,
     val isVideo: Boolean,
     val filename: String,
-    val thumbnailUrl: String = ""
+    val thumbnailUrl: String = "",
+    val isLocal: Boolean = false,
+    val size: Long = 0L
 )
+
+fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    val b = bytes.toDouble()
+    return when {
+        b >= gb -> String.format(java.util.Locale.US, "%.1f GB", b / gb)
+        b >= mb -> String.format(java.util.Locale.US, "%.1f MB", b / mb)
+        b >= kb -> String.format(java.util.Locale.US, "%.1f KB", b / kb)
+        else -> "$bytes B"
+    }
+}
 
 enum class MediaFilter(val label: String) {
     ALL("All"),

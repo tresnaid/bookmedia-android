@@ -129,7 +129,9 @@ import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.bookmedia.gallery.BuildConfig
+import com.bookmedia.gallery.data.DownloadTaskInfo
 import com.bookmedia.gallery.data.MediaCacheManager
+import com.bookmedia.gallery.model.formatBytes
 import com.bookmedia.gallery.model.AppVersionInfo
 import com.bookmedia.gallery.model.ArchiveItem
 import com.bookmedia.gallery.model.CarouselMediaEntry
@@ -624,6 +626,10 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                     selectedSection = MainGallerySection.CREATORS
                     selectedCreator = creator
                 },
+                getDownloadTask = viewModel::getTaskForMedia,
+                onStartMediaDownload = viewModel::startMediaDownload,
+                onCancelMediaDownload = viewModel::cancelMediaDownload,
+                authToken = state.activeProfile?.token ?: viewModel.getAuthToken(),
                 onClose = viewModel::closeViewer
             )
         }
@@ -636,6 +642,10 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                 cacheManager = viewModel.mediaCacheManager,
                 isFavorite = viewModel.isFavorite(readerItem.id),
                 onToggleFavorite = { viewModel.toggleFavorite(readerItem.id) },
+                getDownloadTask = viewModel::getTaskForMedia,
+                onStartMediaDownload = viewModel::startMediaDownload,
+                onCancelMediaDownload = viewModel::cancelMediaDownload,
+                authToken = state.activeProfile?.token ?: viewModel.getAuthToken(),
                 onBack = { activeVerticalReaderItem = null }
             )
         }
@@ -1289,7 +1299,7 @@ fun MediaGridThumbnail(
                     modifier = Modifier.size(15.dp)
                 )
             }
-        } else if (item.hasLocalMedia || cacheManager.isItemCached(item.id)) {
+        } else if (item.isFullyLocal || cacheManager.isItemCached(item.id)) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -1302,6 +1312,22 @@ fun MediaGridThumbnail(
                     contentDescription = "Saved",
                     tint = Color(0xFF275A3C),
                     modifier = Modifier.size(15.dp)
+                )
+            }
+        } else if (item.isPartiallyLocal) {
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = Color(0xFF2D2420).copy(alpha = 0.85f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp)
+            ) {
+                Text(
+                    text = "${item.localCount}/${item.totalMediaCount} local",
+                    color = Color(0xFFE2B96D),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.5.dp)
                 )
             }
         }
@@ -1334,6 +1360,10 @@ fun MediaViewerOverlay(
     onDeleteLocalMedia: (Long) -> Unit,
     onOpenVerticalReader: (ArchiveItem) -> Unit = {},
     onSelectCreator: (String) -> Unit = {},
+    getDownloadTask: (Long, Int) -> DownloadTaskInfo? = { _, _ -> null },
+    onStartMediaDownload: (Long, Int) -> Unit = { _, _ -> },
+    onCancelMediaDownload: (Long, Int) -> Unit = { _, _ -> },
+    authToken: String = "",
     onClose: () -> Unit
 ) {
     val postPagerState = rememberPagerState(initialPage = initialIndex, pageCount = { items.size })
@@ -1397,24 +1427,30 @@ fun MediaViewerOverlay(
                 baseUrl = baseUrl,
                 cacheManager = cacheManager,
                 isActivePost = canPlay,
+                authToken = authToken,
                 onActivePlayerChanged = { player ->
                     if (canPlay) {
                         activePlayer = player
                     }
-                }
+                },
+                getDownloadTask = getDownloadTask,
+                onStartDownload = onStartMediaDownload,
+                onCancelDownload = onCancelMediaDownload
             )
         }
 
         // Always-visible subtle status indicator at top right (streaming vs server stored vs device cache vs downloading)
         if (currentPost != null) {
             val isCachedLocally = cacheManager.isItemCached(currentPost.id)
-            val isStoredOnServer = currentPost.hasLocalMedia
+            val isStoredOnServer = currentPost.isFullyLocal
+            val isPartiallyOnServer = currentPost.isPartiallyLocal
             val isDownloading = currentPost.downloadingLocal
 
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = when {
                     isCachedLocally || isStoredOnServer -> Color(0xFF275A3C).copy(alpha = if (showControls) 0.95f else 0.7f)
+                    isPartiallyOnServer -> Color(0xFF8A6B2D).copy(alpha = if (showControls) 0.95f else 0.7f)
                     isDownloading -> Accent.copy(alpha = if (showControls) 0.95f else 0.8f)
                     else -> Color.Black.copy(alpha = if (showControls) 0.75f else 0.5f)
                 },
@@ -1447,9 +1483,13 @@ fun MediaViewerOverlay(
                             Icon(Icons.Default.DownloadDone, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
                             Text("Server", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                         }
+                        isPartiallyOnServer -> {
+                            Icon(Icons.Default.DownloadDone, contentDescription = null, tint = Color(0xFFE2B96D), modifier = Modifier.size(12.dp))
+                            Text("${currentPost.localCount}/${currentPost.totalMediaCount}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        }
                         else -> {
                             Icon(Icons.Default.Cloud, contentDescription = null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(12.dp))
-                            Text("Streaming", color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp, fontWeight = FontWeight.Normal)
+                            Text("Cloud", color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp, fontWeight = FontWeight.Normal)
                         }
                     }
                 }
@@ -1664,18 +1704,29 @@ fun PostMediaViewer(
     baseUrl: String,
     cacheManager: MediaCacheManager,
     isActivePost: Boolean,
-    onActivePlayerChanged: (ExoPlayer?) -> Unit = {}
+    authToken: String = "",
+    onActivePlayerChanged: (ExoPlayer?) -> Unit = {},
+    getDownloadTask: (Long, Int) -> DownloadTaskInfo? = { _, _ -> null },
+    onStartDownload: (Long, Int) -> Unit = { _, _ -> },
+    onCancelDownload: (Long, Int) -> Unit = { _, _ -> }
 ) {
     val mediaEntries = remember(post, baseUrl, cacheManager) { post.resolveMediaList(baseUrl, cacheManager) }
 
     if (mediaEntries.size <= 1) {
         val entry = mediaEntries.firstOrNull() ?: CarouselMediaEntry(1, "", false, "")
         if (entry.isVideo) {
+            val task = getDownloadTask(post.id, entry.index)
             VideoPlayerPage(
                 videoUrl = entry.url,
                 thumbnailUrl = entry.thumbnailUrl.ifBlank { post.resolveThumbnailUrl(baseUrl, cacheManager) },
                 isActive = isActivePost,
-                onPlayerReady = onActivePlayerChanged
+                authToken = authToken,
+                onPlayerReady = onActivePlayerChanged,
+                isLocal = entry.isLocal,
+                fileSize = entry.size,
+                downloadTask = task,
+                onStartDownload = { onStartDownload(post.id, entry.index) },
+                onCancelDownload = { onCancelDownload(post.id, entry.index) }
             )
         } else {
             DisposableEffect(Unit) {
@@ -1702,15 +1753,22 @@ fun PostMediaViewer(
                 val isEntryActive = isActivePost && innerPagerState.currentPage == page && isInnerSettled
 
                 if (entry.isVideo) {
+                    val task = getDownloadTask(post.id, entry.index)
                     VideoPlayerPage(
                         videoUrl = entry.url,
                         thumbnailUrl = entry.thumbnailUrl.ifBlank { post.resolveThumbnailUrl(baseUrl, cacheManager) },
                         isActive = isEntryActive,
+                        authToken = authToken,
                         onPlayerReady = { player ->
                             if (isEntryActive) {
                                 onActivePlayerChanged(player)
                             }
-                        }
+                        },
+                        isLocal = entry.isLocal,
+                        fileSize = entry.size,
+                        downloadTask = task,
+                        onStartDownload = { onStartDownload(post.id, entry.index) },
+                        onCancelDownload = { onCancelDownload(post.id, entry.index) }
                     )
                 } else {
                     if (isEntryActive) {
@@ -1882,13 +1940,19 @@ fun VideoPlayerPage(
     videoUrl: String,
     thumbnailUrl: String = "",
     isActive: Boolean,
+    authToken: String = "",
     onPlayerReady: (ExoPlayer?) -> Unit = {},
-    onVideoAspectRatio: (Float) -> Unit = {}
+    onVideoAspectRatio: (Float) -> Unit = {},
+    isLocal: Boolean = true,
+    fileSize: Long = 0L,
+    downloadTask: DownloadTaskInfo? = null,
+    onStartDownload: () -> Unit = {},
+    onCancelDownload: () -> Unit = {}
 ) {
     val context = LocalContext.current
 
     // If video is not downloaded to local yet or source is unavailable, ALWAYS render the thumbnail cover
-    if (videoUrl.isBlank()) {
+    if (!isLocal || videoUrl.isBlank()) {
         DisposableEffect(Unit) {
             onPlayerReady(null)
             onDispose { }
@@ -1909,10 +1973,87 @@ fun VideoPlayerPage(
                 )
             } else {
                 Text(
-                    text = "Media not downloaded yet",
+                    text = "Media in cloud",
                     color = Color.White.copy(alpha = 0.6f),
                     fontSize = 13.sp
                 )
+            }
+
+            // Subtle, non-intrusive download controls floating at bottom
+            val isDownloading = downloadTask?.status == "downloading"
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 80.dp)
+            ) {
+                if (isDownloading && downloadTask != null) {
+                    val pct = downloadTask.percent.toInt().coerceIn(0, 100)
+                    val dlStr = formatBytes(downloadTask.downloadedBytes)
+                    val totStr = formatBytes(if (downloadTask.totalBytes > 0) downloadTask.totalBytes else fileSize)
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.15f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                progress = { (pct / 100f).coerceIn(0f, 1f) },
+                                color = Accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "$pct%${if (dlStr.isNotBlank()) " • $dlStr / $totStr" else ""}",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Cancel",
+                                color = Color(0xFFFF8B8B),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable { onCancelDownload() }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { onStartDownload() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudDownload,
+                                contentDescription = "Download Video",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            val szText = if (fileSize > 0) " (${formatBytes(fileSize)})" else ""
+                            Text(
+                                text = "Download & Play$szText",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
             }
         }
         return
@@ -1947,8 +2088,8 @@ fun VideoPlayerPage(
         return
     }
 
-    val exoPlayer = remember(videoUrl) {
-        val token = viewModel.getAuthToken().trim()
+    val exoPlayer = remember(videoUrl, authToken) {
+        val token = authToken.trim()
         val dataSourceFactory = if (token.isNotBlank()) {
             DefaultHttpDataSource.Factory()
                 .setDefaultRequestProperties(mapOf("Authorization" to "Bearer $token"))
@@ -2568,6 +2709,10 @@ fun VerticalAlbumReaderScreen(
     cacheManager: MediaCacheManager,
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
+    getDownloadTask: (Long, Int) -> DownloadTaskInfo? = { _, _ -> null },
+    onStartMediaDownload: (Long, Int) -> Unit = { _, _ -> },
+    onCancelMediaDownload: (Long, Int) -> Unit = { _, _ -> },
+    authToken: String = "",
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -2618,11 +2763,18 @@ fun VerticalAlbumReaderScreen(
                                 .background(Color.Black),
                             contentAlignment = Alignment.Center
                         ) {
+                            val task = getDownloadTask(item.id, entry.index)
                             VideoPlayerPage(
                                 videoUrl = entry.url,
                                 thumbnailUrl = entry.thumbnailUrl,
                                 isActive = true,
-                                onVideoAspectRatio = { ratio -> videoAspectRatio = ratio }
+                                authToken = authToken,
+                                onVideoAspectRatio = { ratio -> videoAspectRatio = ratio },
+                                isLocal = entry.isLocal,
+                                fileSize = entry.size,
+                                downloadTask = task,
+                                onStartDownload = { onStartMediaDownload(item.id, entry.index) },
+                                onCancelDownload = { onCancelMediaDownload(item.id, entry.index) }
                             )
                         }
                     } else {

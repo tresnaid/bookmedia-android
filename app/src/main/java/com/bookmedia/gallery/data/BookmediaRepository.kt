@@ -20,6 +20,25 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.TimeUnit
 
+@Serializable
+data class DownloadTaskInfo(
+    val key: String = "",
+    val id: Long = 0L,
+    @SerialName("media_index") val mediaIndex: Int = 1,
+    val filename: String = "",
+    @SerialName("downloaded_bytes") val downloadedBytes: Long = 0L,
+    @SerialName("total_bytes") val totalBytes: Long = 0L,
+    val percent: Float = 0f,
+    val speed: Float = 0f,
+    val status: String = "idle"
+)
+
+@Serializable
+data class DownloadStatusResponse(
+    val paused: Boolean = false,
+    val tasks: Map<String, DownloadTaskInfo> = emptyMap()
+)
+
 class BookmediaRepository(
     private var baseUrl: String = "http://192.168.18.11:8080",
     private var authToken: String = ""
@@ -29,6 +48,33 @@ class BookmediaRepository(
     private data class ThumbnailResponse(
         @SerialName("thumbnail_url") val thumbnailUrl: String = ""
     )
+
+    suspend fun fetchDownloadStatus(): Result<DownloadStatusResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            client.get("$baseUrl/api/downloads/status").body()
+        }
+    }
+
+    suspend fun startMediaDownload(rowId: Long, mediaIndex: Int): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            client.post("$baseUrl/api/archives/$rowId/media/$mediaIndex/download")
+            Unit
+        }
+    }
+
+    suspend fun cancelMediaDownload(rowId: Long, mediaIndex: Int): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            client.post("$baseUrl/api/archives/$rowId/media/$mediaIndex/cancel")
+            Unit
+        }
+    }
+
+    suspend fun cancelArchiveDownload(rowId: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            client.post("$baseUrl/api/archives/$rowId/cancel")
+            Unit
+        }
+    }
 
     private val client = HttpClient(OkHttp) {
         engine {

@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bookmedia.gallery.BuildConfig
 import com.bookmedia.gallery.data.BookmediaRepository
+import com.bookmedia.gallery.data.DownloadTaskInfo
 import com.bookmedia.gallery.data.MediaCacheManager
 import com.bookmedia.gallery.data.ProfilePreferences
 import com.bookmedia.gallery.data.ServerProfile
@@ -24,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -292,19 +294,51 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         checkForUpdates(silent = true)
     }
 
+    private val _downloadTasks = MutableStateFlow<Map<String, DownloadTaskInfo>>(emptyMap())
+    val downloadTasks: StateFlow<Map<String, DownloadTaskInfo>> = _downloadTasks.asStateFlow()
+
+    fun getTaskForMedia(archiveId: Long, mediaIndex: Int): DownloadTaskInfo? {
+        val key = "${archiveId}_${mediaIndex}"
+        return _downloadTasks.value[key]
+    }
+
+    fun startMediaDownload(archiveId: Long, mediaIndex: Int) {
+        viewModelScope.launch {
+            repository.startMediaDownload(archiveId, mediaIndex)
+            pollDownloadStatus()
+            checkAndStartPolling()
+        }
+    }
+
+    fun cancelMediaDownload(archiveId: Long, mediaIndex: Int) {
+        viewModelScope.launch {
+            repository.cancelMediaDownload(archiveId, mediaIndex)
+            pollDownloadStatus()
+        }
+    }
+
+    suspend fun pollDownloadStatus() {
+        repository.fetchDownloadStatus().onSuccess { resp ->
+            _downloadTasks.value = resp.tasks
+        }
+    }
+
     fun setCreatorSortOption(option: CreatorSortOption) {
         _creatorSortOption.value = option
     }
 
     private fun checkAndStartPolling() {
-        val anyDownloading = _rawItems.value.any { it.downloadingLocal }
+        val hasActiveTasks = _downloadTasks.value.values.any { it.status == "downloading" }
+        val anyDownloading = _rawItems.value.any { it.downloadingLocal } || hasActiveTasks
         if (anyDownloading && (pollJob == null || pollJob?.isActive == false)) {
             pollJob = viewModelScope.launch {
                 while (true) {
-                    delay(5000)
+                    delay(2000)
+                    pollDownloadStatus()
                     repository.fetchArchives().onSuccess { list ->
                         _rawItems.value = list.sortedByDescending { it.id }
-                        if (!list.any { it.downloadingLocal }) {
+                        val tasksActive = _downloadTasks.value.values.any { it.status == "downloading" }
+                        if (!list.any { it.downloadingLocal } && !tasksActive) {
                             return@launch
                         }
                     }
@@ -317,6 +351,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isLoading.value = true
             _errorMessage.value = null
+            pollDownloadStatus()
             repository.fetchArchives()
                 .onSuccess { list ->
                     _rawItems.value = list.sortedByDescending { it.id }
