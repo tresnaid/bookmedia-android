@@ -303,6 +303,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun startMediaDownload(archiveId: Long, mediaIndex: Int) {
+        val key = "${archiveId}_${mediaIndex}"
+        val cur = _downloadTasks.value.toMutableMap()
+        cur[key] = DownloadTaskInfo(
+            key = key,
+            id = archiveId,
+            mediaIndex = mediaIndex,
+            status = "downloading",
+            percent = 0f
+        )
+        _downloadTasks.value = cur
         viewModelScope.launch {
             repository.startMediaDownload(archiveId, mediaIndex)
             pollDownloadStatus()
@@ -319,7 +329,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     suspend fun pollDownloadStatus() {
         repository.fetchDownloadStatus().onSuccess { resp ->
+            val prevTasks = _downloadTasks.value
             _downloadTasks.value = resp.tasks
+            val newlyCompleted = resp.tasks.any { (k, t) ->
+                t.status == "completed" && prevTasks[k]?.status != "completed"
+            }
+            if (newlyCompleted) {
+                repository.fetchArchives().onSuccess { list ->
+                    _rawItems.value = list.sortedByDescending { it.id }
+                }
+            }
         }
     }
 

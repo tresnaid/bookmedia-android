@@ -1718,6 +1718,7 @@ fun PostMediaViewer(
         val entry = mediaEntries.firstOrNull() ?: CarouselMediaEntry(1, "", false, "")
         if (entry.isVideo) {
             val task = getDownloadTask(post.id, entry.index)
+            val fallbackMediaUrl = if (entry.filename.isNotBlank()) "${baseUrl.trimEnd('/')}/media/${post.id}/${entry.filename}" else ""
             VideoPlayerPage(
                 videoUrl = entry.url,
                 thumbnailUrl = entry.thumbnailUrl.ifBlank { post.resolveThumbnailUrl(baseUrl, cacheManager) },
@@ -1727,6 +1728,7 @@ fun PostMediaViewer(
                 isLocal = entry.isLocal,
                 fileSize = entry.size,
                 downloadTask = task,
+                fallbackUrl = fallbackMediaUrl,
                 bottomPadding = navBottom + 24.dp,
                 onStartDownload = { onStartDownload(post.id, entry.index) },
                 onCancelDownload = { onCancelDownload(post.id, entry.index) }
@@ -1757,6 +1759,7 @@ fun PostMediaViewer(
 
                 if (entry.isVideo) {
                     val task = getDownloadTask(post.id, entry.index)
+                    val fallbackMediaUrl = if (entry.filename.isNotBlank()) "${baseUrl.trimEnd('/')}/media/${post.id}/${entry.filename}" else ""
                     VideoPlayerPage(
                         videoUrl = entry.url,
                         thumbnailUrl = entry.thumbnailUrl.ifBlank { post.resolveThumbnailUrl(baseUrl, cacheManager) },
@@ -1770,6 +1773,7 @@ fun PostMediaViewer(
                         isLocal = entry.isLocal,
                         fileSize = entry.size,
                         downloadTask = task,
+                        fallbackUrl = fallbackMediaUrl,
                         bottomPadding = navBottom + 56.dp,
                         onStartDownload = { onStartDownload(post.id, entry.index) },
                         onCancelDownload = { onCancelDownload(post.id, entry.index) }
@@ -1951,13 +1955,18 @@ fun VideoPlayerPage(
     fileSize: Long = 0L,
     downloadTask: DownloadTaskInfo? = null,
     bottomPadding: Dp = 60.dp,
+    fallbackUrl: String = "",
     onStartDownload: () -> Unit = {},
     onCancelDownload: () -> Unit = {}
 ) {
     val context = LocalContext.current
 
+    val isTaskCompleted = downloadTask?.status == "completed" || (downloadTask != null && downloadTask.percent >= 100f)
+    val effectiveLocal = isLocal || isTaskCompleted
+    val effectiveUrl = if (videoUrl.isNotBlank()) videoUrl else if (isTaskCompleted && fallbackUrl.isNotBlank()) fallbackUrl else ""
+
     // If video is not downloaded to local yet or source is unavailable, ALWAYS render the thumbnail cover
-    if (!isLocal || videoUrl.isBlank()) {
+    if (!effectiveLocal || effectiveUrl.isBlank()) {
         DisposableEffect(Unit) {
             onPlayerReady(null)
             onDispose { }
@@ -2093,7 +2102,7 @@ fun VideoPlayerPage(
         return
     }
 
-    val exoPlayer = remember(videoUrl, authToken) {
+    val exoPlayer = remember(effectiveUrl, authToken) {
         val token = authToken.trim()
         val dataSourceFactory = if (token.isNotBlank()) {
             DefaultHttpDataSource.Factory()
@@ -2109,7 +2118,7 @@ fun VideoPlayerPage(
             .setMediaSourceFactory(mediaSourceFactory)
             .build().apply {
                 setSeekParameters(SeekParameters.CLOSEST_SYNC)
-                setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
+                setMediaItem(MediaItem.fromUri(Uri.parse(effectiveUrl)))
                 prepare()
                 playWhenReady = true
             }
@@ -2722,7 +2731,7 @@ fun VerticalAlbumReaderScreen(
 ) {
     val context = LocalContext.current
     val systemBarsPadding = WindowInsets.systemBars.asPaddingValues()
-    val mediaList = remember(item.id, baseUrl) {
+    val mediaList = remember(item, baseUrl, cacheManager) {
         item.resolveMediaList(baseUrl, cacheManager)
     }
 
@@ -2769,6 +2778,7 @@ fun VerticalAlbumReaderScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             val task = getDownloadTask(item.id, entry.index)
+                            val fallbackMediaUrl = if (entry.filename.isNotBlank()) "${baseUrl.trimEnd('/')}/media/${item.id}/${entry.filename}" else ""
                             VideoPlayerPage(
                                 videoUrl = entry.url,
                                 thumbnailUrl = entry.thumbnailUrl,
@@ -2778,6 +2788,7 @@ fun VerticalAlbumReaderScreen(
                                 isLocal = entry.isLocal,
                                 fileSize = entry.size,
                                 downloadTask = task,
+                                fallbackUrl = fallbackMediaUrl,
                                 bottomPadding = 16.dp,
                                 onStartDownload = { onStartMediaDownload(item.id, entry.index) },
                                 onCancelDownload = { onCancelMediaDownload(item.id, entry.index) }
