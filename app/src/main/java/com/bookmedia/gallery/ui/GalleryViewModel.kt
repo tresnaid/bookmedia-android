@@ -680,14 +680,25 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun handleSharedText(sharedText: String, onResult: (String) -> Unit) {
         val urlRegex = Regex("https?://[\\w\\d:#@%/;$()~_?\\+-=\\\\.&]+")
-        val match = urlRegex.find(sharedText)
-        val extractedUrl = match?.value ?: sharedText.trim()
-        if (extractedUrl.isBlank()) return
+        val matches = urlRegex.findAll(sharedText)
+            .map { it.value.trimEnd('.', ',', ')', ']', '}', ';', '!', '"', '\'') }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .toList()
+
+        val submitPayload = if (matches.isNotEmpty()) {
+            matches.joinToString("\n")
+        } else {
+            sharedText.trim()
+        }
+
+        if (submitPayload.isBlank()) return
 
         viewModelScope.launch {
-            repository.submitUrl(extractedUrl)
+            repository.submitUrl(submitPayload, threadId = 1)
                 .onSuccess {
-                    onResult("Queued for download & archive")
+                    val count = if (matches.size > 1) " (${matches.size} links)" else ""
+                    onResult("Queued for download & archive$count → Topic 1")
                     delay(1500)
                     loadArchives()
                 }

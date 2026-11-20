@@ -129,9 +129,9 @@ class BookmediaRepository(
         }
     }
 
-    suspend fun submitUrl(url: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun submitUrl(url: String, threadId: Int = 1): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val escapedUrl = url.replace("\"", "\\\"")
+            val escapedUrl = url.replace("\"", "\\\"").replace("\n", "\\n")
             val connection = URL("$baseUrl/api/submit").openConnection() as HttpURLConnection
             connection.requestMethod = "POST"
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -142,12 +142,17 @@ class BookmediaRepository(
             connection.doOutput = true
             connection.connectTimeout = 15000
             connection.readTimeout = 15000
+            val targetThread = if (threadId >= 1) threadId else 1
             connection.outputStream.use { os ->
-                val body = "{\"urls\":\"$escapedUrl\",\"keep_local\":true}".toByteArray(Charsets.UTF_8)
+                val body = "{\"urls\":\"$escapedUrl\",\"keep_local\":true,\"thread_id\":$targetThread}".toByteArray(Charsets.UTF_8)
                 os.write(body)
             }
             val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
-            stream?.bufferedReader()?.use { it.readText() } ?: "OK"
+            val respText = stream?.bufferedReader()?.use { it.readText() } ?: "OK"
+            if (connection.responseCode !in 200..299) {
+                throw IllegalStateException(respText)
+            }
+            respText
         }
     }
 
