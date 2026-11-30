@@ -108,6 +108,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _cacheSizeMb = MutableStateFlow(mediaCacheManager.getCacheSizeBytes() / (1024f * 1024f))
     private val _updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
     private val _creatorSortOption = MutableStateFlow(CreatorSortOption.ALBUMS_DESC)
+    private val detailRequests = mutableSetOf<Long>()
+    private val loadedDetailIds = mutableSetOf<Long>()
 
     private val rawCreatorGroupsFlow = combine(
         _rawItems,
@@ -346,7 +348,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
             if (newlyCompleted) {
                 repository.fetchArchives().onSuccess { list ->
-                    _rawItems.value = list.sortedByDescending { it.id }
+                    _rawItems.value = mergePreservingDetails(list.sortedByDescending { it.id })
                 }
             }
         }
@@ -365,7 +367,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     delay(1500)
                     pollDownloadStatus()
                     repository.fetchArchives().onSuccess { list ->
-                        _rawItems.value = list.sortedByDescending { it.id }
+                        _rawItems.value = mergePreservingDetails(list.sortedByDescending { it.id })
                         val tasksActive = _downloadTasks.value.values.any { it.status == "downloading" || it.status == "queued" || it.status == "started" }
                         if (!list.any { it.downloadingLocal } && !tasksActive) {
                             return@launch
@@ -376,14 +378,60 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun mergePreservingDetails(newList: List<ArchiveItem>): List<ArchiveItem> {
+        val prevById = _rawItems.value.associateBy { it.id }
+        return newList.map { item ->
+            val prev = prevById[item.id]
+            if (
+                prev != null &&
+                item.mediaItems.isEmpty() &&
+                loadedDetailIds.contains(item.id) &&
+                prev.updatedAt == item.updatedAt &&
+                prev.mediaCount == item.mediaCount
+            ) {
+                item.copy(mediaItems = prev.mediaItems)
+            } else {
+                item
+            }
+        }
+    }
+
+    suspend fun ensureArchiveDetailsNow(rowId: Long): ArchiveItem? {
+        val existing = _rawItems.value.firstOrNull { it.id == rowId }
+        if (existing != null && (existing.mediaItems.isNotEmpty() || loadedDetailIds.contains(rowId))) {
+            return existing
+        }
+        val fetched = repository.fetchArchiveDetail(rowId).getOrNull() ?: return existing
+        loadedDetailIds.add(rowId)
+        val current = _rawItems.value
+        val idx = current.indexOfFirst { it.id == rowId }
+        if (idx >= 0) {
+            val mutable = current.toMutableList()
+            mutable[idx] = fetched
+            _rawItems.value = mutable
+        }
+        return fetched
+    }
+
+    fun ensureArchiveDetails(rowId: Long) {
+        if (loadedDetailIds.contains(rowId) || !detailRequests.add(rowId)) return
+        viewModelScope.launch {
+            try {
+                ensureArchiveDetailsNow(rowId)
+            } finally {
+                detailRequests.remove(rowId)
+            }
+        }
+    }
+
     fun loadArchives() {
         viewModelScope.launch {
             _isLoading.value = true
             _errorMessage.value = null
-            pollDownloadStatus()
+            launch { pollDownloadStatus() }
             repository.fetchArchives()
                 .onSuccess { list ->
-                    _rawItems.value = list.sortedByDescending { it.id }
+                    _rawItems.value = mergePreservingDetails(list.sortedByDescending { it.id })
                     _isLoading.value = false
                     refreshCacheSize()
                     checkAndStartPolling()
@@ -410,7 +458,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
         if (isNowFav && _autoCacheFavorites.value) {
             viewModelScope.launch {
-                val item = _rawItems.value.firstOrNull { it.id == id }
+                val item = ensureArchiveDetailsNow(id) ?: _rawItems.value.firstOrNull { it.id == id }
                 if (item != null) {
                     mediaCacheManager.cacheItemMedia(repository.getBaseUrl(), item, repository.getAuthToken())
                     refreshCacheSize()
@@ -658,6 +706,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun openViewer(index: Int) {
         _activeViewerIndex.value = index
+        uiState.value.items.getOrNull(index)?.let { item ->
+            ensureArchiveDetails(item.id)
+        }
     }
 
     fun closeViewer() {

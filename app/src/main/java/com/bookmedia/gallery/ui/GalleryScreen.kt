@@ -328,14 +328,21 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showBrowseOptions by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
-    var activeVerticalReaderItem by remember { mutableStateOf<ArchiveItem?>(null) }
+    var activeVerticalReaderId by remember { mutableStateOf<Long?>(null) }
+    val activeVerticalReaderItem = remember(activeVerticalReaderId, state.items) {
+        activeVerticalReaderId?.let { id -> state.items.firstOrNull { it.id == id } }
+    }
+    val openVerticalReader: (ArchiveItem) -> Unit = { item ->
+        activeVerticalReaderId = item.id
+        viewModel.ensureArchiveDetails(item.id)
+    }
     val statusBarPadding = WindowInsets.statusBars.asPaddingValues()
 
     val context = LocalContext.current
 
     BackHandler(enabled = activeVerticalReaderItem != null || state.activeViewerIndex != null || showSettingsDialog || showBrowseOptions || showSearch || showCreatorSearch || showAlbumSearch || selectedCreator != null || selectedSection != MainGallerySection.MEDIA) {
         if (activeVerticalReaderItem != null) {
-            activeVerticalReaderItem = null
+            activeVerticalReaderId = null
         } else if (state.activeViewerIndex != null) {
             viewModel.closeViewer()
         } else if (showSettingsDialog) {
@@ -469,7 +476,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                                         cacheManager = viewModel.mediaCacheManager,
                                         isFavorite = viewModel::isFavorite,
                                         onItemClick = { index -> viewModel.openViewer(index) },
-                                        onOpenVerticalReader = { item -> activeVerticalReaderItem = item }
+                                        onOpenVerticalReader = openVerticalReader
                                     )
                                 }
                             }
@@ -604,7 +611,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                                 cacheManager = viewModel.mediaCacheManager,
                                 isFavorite = viewModel::isFavorite,
                                 onToggleFavorite = viewModel::toggleFavorite,
-                                onOpenAlbum = { album -> activeVerticalReaderItem = album }
+                                onOpenAlbum = openVerticalReader
                             )
                         }
                     }
@@ -623,7 +630,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                 onToggleFavorite = viewModel::toggleFavorite,
                 onRequestLocalDownload = viewModel::requestLocalDownload,
                 onDeleteLocalMedia = viewModel::deleteLocalMedia,
-                onOpenVerticalReader = { item -> activeVerticalReaderItem = item },
+                onOpenVerticalReader = openVerticalReader,
                 onSelectCreator = { creator ->
                     selectedSection = MainGallerySection.CREATORS
                     selectedCreator = creator
@@ -648,7 +655,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                 onStartMediaDownload = viewModel::startMediaDownload,
                 onCancelMediaDownload = viewModel::cancelMediaDownload,
                 authToken = state.activeProfile?.token ?: viewModel.getAuthToken(),
-                onBack = { activeVerticalReaderItem = null }
+                onBack = { activeVerticalReaderId = null }
             )
         }
 

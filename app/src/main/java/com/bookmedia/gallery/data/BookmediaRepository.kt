@@ -124,7 +124,14 @@ class BookmediaRepository(
 
     suspend fun fetchArchives(): Result<List<ArchiveItem>> = withContext(Dispatchers.IO) {
         runCatching {
-            val response: List<ArchiveItem> = client.get("$baseUrl/api/archives?sort=id&order=desc").body()
+            val response: List<ArchiveItem> = client.get("$baseUrl/api/archives?summary=1").body()
+            response
+        }
+    }
+
+    suspend fun fetchArchiveDetail(rowId: Long): Result<ArchiveItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val response: ArchiveItem = client.get("$baseUrl/api/archives/$rowId").body()
             response
         }
     }
