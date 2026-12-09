@@ -11,13 +11,17 @@ import io.ktor.client.request.post
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.TimeUnit
 
 @Serializable
@@ -41,7 +45,8 @@ data class DownloadStatusResponse(
 
 class BookmediaRepository(
     private var baseUrl: String = "http://192.168.18.11:8080",
-    private var authToken: String = ""
+    private var authToken: String = "",
+    sharedClient: OkHttpClient? = null
 ) {
 
     @Serializable
@@ -82,24 +87,34 @@ class BookmediaRepository(
         }
     }
 
+    private val baseOkHttp: OkHttpClient = (sharedClient ?: OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build())
+        .newBuilder()
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val token = authToken.trim()
+            val newRequest = if (token.isNotBlank()) {
+                request.newBuilder()
+                    .header("Authorization", "Bearer $token")
+                    .build()
+            } else {
+                request
+            }
+            chain.proceed(newRequest)
+        }
+        .build()
+
+    private val apkOkHttp: OkHttpClient by lazy {
+        baseOkHttp.newBuilder()
+            .readTimeout(45, TimeUnit.SECONDS)
+            .build()
+    }
+
     private val client = HttpClient(OkHttp) {
         engine {
-            config {
-                connectTimeout(15, TimeUnit.SECONDS)
-                readTimeout(30, TimeUnit.SECONDS)
-                addInterceptor { chain ->
-                    val request = chain.request()
-                    val token = authToken.trim()
-                    val newRequest = if (token.isNotBlank()) {
-                        request.newBuilder()
-                            .header("Authorization", "Bearer $token")
-                            .build()
-                    } else {
-                        request
-                    }
-                    chain.proceed(newRequest)
-                }
-            }
+            preconfigured = baseOkHttp
         }
         install(ContentNegotiation) {
             json(Json {
@@ -138,28 +153,23 @@ class BookmediaRepository(
 
     suspend fun submitUrl(url: String, threadId: Int = 1): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val escapedUrl = url.replace("\"", "\\\"").replace("\n", "\\n")
-            val connection = URL("$baseUrl/api/submit").openConnection() as HttpURLConnection
-            connection.requestMethod = "POST"
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            val token = authToken.trim()
-            if (token.isNotBlank()) {
-                connection.setRequestProperty("Authorization", "Bearer $token")
-            }
-            connection.doOutput = true
-            connection.connectTimeout = 15000
-            connection.readTimeout = 15000
             val targetThread = if (threadId >= 1) threadId else 1
-            connection.outputStream.use { os ->
-                val body = "{\"urls\":\"$escapedUrl\",\"keep_local\":true,\"thread_id\":$targetThread}".toByteArray(Charsets.UTF_8)
-                os.write(body)
+            val jsonPayload = buildJsonObject {
+                put("urls", url)
+                put("keep_local", true)
+                put("thread_id", targetThread)
+            }.toString()
+            val request = Request.Builder()
+                .url("$baseUrl/api/submit")
+                .post(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            baseOkHttp.newCall(request).execute().use { response ->
+                val respText = response.body?.string() ?: "OK"
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(respText)
+                }
+                respText
             }
-            val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
-            val respText = stream?.bufferedReader()?.use { it.readText() } ?: "OK"
-            if (connection.responseCode !in 200..299) {
-                throw IllegalStateException(respText)
-            }
-            respText
         }
     }
 
@@ -214,33 +224,26 @@ class BookmediaRepository(
             destinationFile.parentFile?.mkdirs()
             val tempFile = File(destinationFile.parentFile, "${destinationFile.name}.download")
 
-            val url = URL(fullUrl)
-            val connection = url.openConnection() as HttpURLConnection
-            connection.connectTimeout = 15000
-            connection.readTimeout = 40000
-            connection.instanceFollowRedirects = true
-            val token = authToken.trim()
-            if (token.isNotBlank()) {
-                connection.setRequestProperty("Authorization", "Bearer $token")
-            }
+            val request = Request.Builder().url(fullUrl).build()
+            apkOkHttp.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Server returned HTTP ${response.code}")
+                }
+                val body = response.body ?: throw IllegalStateException("Empty APK response")
+                val totalBytes = body.contentLength()
+                var downloadedBytes = 0L
 
-            if (connection.responseCode !in 200..299) {
-                throw IllegalStateException("Server returned HTTP ${connection.responseCode}")
-            }
-
-            val totalBytes = connection.contentLengthLong
-            var downloadedBytes = 0L
-
-            connection.inputStream.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    val buffer = ByteArray(32768)
-                    var read: Int
-                    while (input.read(buffer).also { read = it } != -1) {
-                        output.write(buffer, 0, read)
-                        downloadedBytes += read
-                        if (totalBytes > 0 && onProgress != null) {
-                            val progress = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                            onProgress(progress)
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(32768)
+                        var read: Int
+                        while (input.read(buffer).also { read = it } != -1) {
+                            output.write(buffer, 0, read)
+                            downloadedBytes += read
+                            if (totalBytes > 0 && onProgress != null) {
+                                val progress = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                onProgress(progress)
+                            }
                         }
                     }
                 }

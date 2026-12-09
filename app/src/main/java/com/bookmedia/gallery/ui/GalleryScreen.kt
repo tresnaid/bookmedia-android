@@ -41,6 +41,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed as lazyListItemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -100,6 +102,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -638,6 +641,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                 downloadTasks = downloadTasks,
                 onStartMediaDownload = viewModel::startMediaDownload,
                 onCancelMediaDownload = viewModel::cancelMediaDownload,
+                onEnsureDetails = viewModel::ensureArchiveDetails,
                 authToken = state.activeProfile?.token ?: viewModel.getAuthToken(),
                 onClose = viewModel::closeViewer
             )
@@ -1372,6 +1376,7 @@ fun MediaViewerOverlay(
     downloadTasks: Map<String, DownloadTaskInfo> = emptyMap(),
     onStartMediaDownload: (Long, Int) -> Unit = { _, _ -> },
     onCancelMediaDownload: (Long, Int) -> Unit = { _, _ -> },
+    onEnsureDetails: (Long) -> Unit = {},
     authToken: String = "",
     onClose: () -> Unit
 ) {
@@ -1379,6 +1384,9 @@ fun MediaViewerOverlay(
     var showControls by remember { mutableStateOf(false) }
     var activePlayer by remember { mutableStateOf<ExoPlayer?>(null) }
     val currentPost = items.getOrNull(postPagerState.currentPage)
+    LaunchedEffect(currentPost?.id) {
+        currentPost?.let { onEnsureDetails(it.id) }
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -2776,8 +2784,21 @@ fun VerticalAlbumReaderScreen(
                 )
             }
         } else {
+            val listState = rememberLazyListState()
+            val activeVideoIdx by remember(mediaList) {
+                derivedStateOf {
+                    val info = listState.layoutInfo
+                    val viewportCenter = (info.viewportStartOffset + info.viewportEndOffset) / 2
+                    info.visibleItemsInfo
+                        .filter { it.index in mediaList.indices && mediaList[it.index].isVideo }
+                        .minByOrNull { abs((it.offset + it.size / 2) - viewportCenter) }
+                        ?.index
+                }
+            }
+
             // Continuous full-bleed vertical media stream
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     top = systemBarsPadding.calculateTopPadding() + 52.dp,
@@ -2785,10 +2806,10 @@ fun VerticalAlbumReaderScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
-                items(
+                lazyListItemsIndexed(
                     items = mediaList,
-                    key = { entry -> "${item.id}_${entry.index}_${entry.filename}" }
-                ) { entry ->
+                    key = { _, entry -> "${item.id}_${entry.index}_${entry.filename}" }
+                ) { idx, entry ->
                     if (entry.isVideo) {
                         var videoAspectRatio by remember(entry.url) { mutableStateOf<Float?>(null) }
                         val aspect = videoAspectRatio ?: (9f / 16f)
@@ -2806,7 +2827,7 @@ fun VerticalAlbumReaderScreen(
                             VideoPlayerPage(
                                 videoUrl = entry.url,
                                 thumbnailUrl = entry.thumbnailUrl,
-                                isActive = true,
+                                isActive = (idx == activeVideoIdx),
                                 authToken = authToken,
                                 onVideoAspectRatio = { ratio -> videoAspectRatio = ratio },
                                 isLocal = entry.isLocal,
@@ -3345,7 +3366,7 @@ fun CreatorAlbumItemCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val thumbUrl = remember(album.id, baseUrl) {
+    val thumbUrl = remember(album.id, album.thumbnailUrl, album.localUrl, baseUrl) {
         album.resolveThumbnailUrl(baseUrl, cacheManager)
     }
 

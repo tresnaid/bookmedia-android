@@ -4,13 +4,21 @@ import android.content.Context
 import com.bookmedia.gallery.model.ArchiveItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
-class MediaCacheManager(private val context: Context) {
+class MediaCacheManager(
+    private val context: Context,
+    sharedClient: OkHttpClient? = null
+) {
+    private val httpClient: OkHttpClient = sharedClient ?: OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
     private val cachedItemIds = ConcurrentHashMap.newKeySet<Long>()
     private val cachedThumbnails = ConcurrentHashMap<Long, File>()
     @Volatile private var isInitialized = false
@@ -155,37 +163,35 @@ class MediaCacheManager(private val context: Context) {
         return try {
             val tempFile = File(destinationFile.parentFile, "${destinationFile.name}.tmp")
             val safeUrl = ArchiveItem.encodeUrlPath(urlString)
-            val url = URL(safeUrl)
-            val conn = url.openConnection() as HttpURLConnection
-            conn.connectTimeout = 10000
-            conn.readTimeout = 25000
-            conn.instanceFollowRedirects = true
+            val reqBuilder = Request.Builder().url(safeUrl)
             val token = authToken.trim()
             if (token.isNotBlank()) {
-                conn.setRequestProperty("Authorization", "Bearer $token")
+                reqBuilder.header("Authorization", "Bearer $token")
             }
-
-            if (conn.responseCode in 200..299) {
-                conn.inputStream.use { input ->
+            httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful) return false
+                val body = response.body ?: return false
+                body.byteStream().use { input ->
                     FileOutputStream(tempFile).use { output ->
                         input.copyTo(output, bufferSize = 32768)
                     }
                 }
-                if (tempFile.exists() && tempFile.length() > 0) {
-                    if (destinationFile.exists()) destinationFile.delete()
-                    tempFile.renameTo(destinationFile)
-                    true
-                } else {
-                    tempFile.delete()
-                    false
-                }
+            }
+            if (tempFile.exists() && tempFile.length() > 0) {
+                if (destinationFile.exists()) destinationFile.delete()
+                tempFile.renameTo(destinationFile)
+                true
             } else {
-                conn.disconnect()
+                tempFile.delete()
                 false
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             false
         }
+    }
+
+    suspend fun getCacheSizeBytesAsync(): Long = withContext(Dispatchers.IO) {
+        getCacheSizeBytes()
     }
 
     fun removeCachedItem(itemId: Long) {

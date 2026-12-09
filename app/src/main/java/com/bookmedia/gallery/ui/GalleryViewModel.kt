@@ -20,6 +20,7 @@ import com.bookmedia.gallery.model.CreatorGroup
 import com.bookmedia.gallery.model.CreatorSortOption
 import com.bookmedia.gallery.model.MediaFilter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +28,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -77,13 +80,19 @@ data class GalleryUiState(
     val creatorSortOption: CreatorSortOption = CreatorSortOption.ALBUMS_DESC
 )
 
+@OptIn(FlowPreview::class)
 class GalleryViewModel(application: Application) : AndroidViewModel(application) {
     private val thumbnailRequests = mutableSetOf<Long>()
 
-    val profilePrefs = ProfilePreferences(application)
-    val mediaCacheManager = MediaCacheManager(application)
+    private val appInstance = application as? com.bookmedia.gallery.BookmediaApplication
+    val profilePrefs = appInstance?.profilePrefs ?: ProfilePreferences(application)
+    val mediaCacheManager = MediaCacheManager(application, appInstance?.sharedHttpClient)
     private val initialProfile = profilePrefs.getActiveProfile()
-    private val repository = BookmediaRepository(initialProfile.url, initialProfile.token)
+    private val repository = BookmediaRepository(
+        baseUrl = initialProfile.url,
+        authToken = initialProfile.token,
+        sharedClient = appInstance?.sharedHttpClient
+    )
 
     private val _rawItems = MutableStateFlow<List<ArchiveItem>>(emptyList())
     private val _selectedMediaFilter = MutableStateFlow(MediaFilter.ALL)
@@ -105,11 +114,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private val _favoriteIds = MutableStateFlow(profilePrefs.getFavoriteIds())
     private val _autoCacheFavorites = MutableStateFlow(profilePrefs.getAutoCacheFavorites())
-    private val _cacheSizeMb = MutableStateFlow(mediaCacheManager.getCacheSizeBytes() / (1024f * 1024f))
+    private val _cacheSizeMb = MutableStateFlow(0f)
     private val _updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
     private val _creatorSortOption = MutableStateFlow(CreatorSortOption.ALBUMS_DESC)
     private val detailRequests = mutableSetOf<Long>()
     private val loadedDetailIds = mutableSetOf<Long>()
+
+    private val debouncedSearchQueryFlow = _searchQuery
+        .debounce { query -> if (query.isBlank()) 0L else 120L }
+        .distinctUntilChanged()
 
     private val rawCreatorGroupsFlow = combine(
         _rawItems,
@@ -172,10 +185,61 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private val queryAndBundleFlow = combine(
         filterBundleFlow,
-        _searchQuery,
-        _gridAspect
-    ) { bundle, query, gridAspect ->
-        QueryBundle(bundle, query, gridAspect)
+        debouncedSearchQueryFlow,
+        _favoriteIds
+    ) { bundle, query, favIds ->
+        val cleanQuery = query.trim().lowercase()
+        val raw = bundle.raw.filter { it.status.equals("archived", ignoreCase = true) }
+        val mediaFilter = bundle.filter
+        val sortOrder = bundle.sortOrder
+        val localOnly = bundle.localOnly
+        val platform = bundle.platform
+
+        val platforms = raw.map { it.platform.lowercase() }.filter { it.isNotBlank() }.distinct().sorted()
+
+        val filtered = raw.filter { item ->
+            val matchesLocal = !localOnly || item.hasLocalMedia || mediaCacheManager.isItemCached(item.id)
+            val matchesKind = when (mediaFilter) {
+                MediaFilter.ALL -> true
+                MediaFilter.PHOTOS -> !item.isVideo
+                MediaFilter.VIDEOS -> item.isVideo
+                MediaFilter.FAVORITES -> favIds.contains(item.id)
+            }
+            val matchesPlatform = platform == null || item.platform.equals(platform, ignoreCase = true)
+            val matchesQuery = cleanQuery.isBlank() ||
+                    item.id.toString() == cleanQuery ||
+                    item.username.lowercase().contains(cleanQuery) ||
+                    item.platform.lowercase().contains(cleanQuery) ||
+                    item.displayUrl.lowercase().contains(cleanQuery)
+
+            matchesLocal && matchesKind && matchesPlatform && matchesQuery
+        }.let { list ->
+            when (sortOrder) {
+                SortOrder.NEWEST -> list.sortedByDescending { it.id }
+                SortOrder.OLDEST -> list.sortedBy { it.id }
+            }
+        }
+
+        ComputedLibrary(
+            items = raw,
+            filteredItems = filtered,
+            availablePlatforms = platforms,
+            selectedMediaFilter = mediaFilter,
+            sortOrder = sortOrder,
+            isLocalOnly = localOnly,
+            selectedPlatform = platform,
+            searchQuery = query
+        )
+    }.flowOn(Dispatchers.Default)
+
+    private val displayPrefsFlow = combine(
+        _gridAspect,
+        _favoriteIds,
+        _autoCacheFavorites,
+        _cacheSizeMb,
+        _updateState
+    ) { gridAspect, favs, autoCache, cacheMb, updateSt ->
+        DisplayPrefsBundle(gridAspect, favs, autoCache, cacheMb, updateSt)
     }
 
     private val loadingFlow = combine(
@@ -195,85 +259,34 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         StateBundle(loading, error, viewerIdx, activeProf, profileList)
     }
 
-    private val extraStateFlow = combine(
-        _favoriteIds,
-        _autoCacheFavorites,
-        _cacheSizeMb,
-        _updateState,
-        creatorBundleFlow
-    ) { favs, autoCache, cacheMb, updateSt, creatorBundle ->
-        ExtraState(favs, autoCache, cacheMb, updateSt, creatorBundle.groups, creatorBundle.sortOption)
-    }
-
     val uiState: StateFlow<GalleryUiState> = combine(
         queryAndBundleFlow,
         appStateFlow,
-        extraStateFlow
-    ) { queryBundle, stateBundle, extraState ->
-        val bundle = queryBundle.bundle
-        val query = queryBundle.query.trim().lowercase()
-
-        // Only include items that are successfully archived
-        val raw = bundle.raw.filter { it.status.equals("archived", ignoreCase = true) }
-        val mediaFilter = bundle.filter
-        val sortOrder = bundle.sortOrder
-        val localOnly = bundle.localOnly
-        val platform = bundle.platform
-
-        val platforms = raw.map { it.platform.lowercase() }.filter { it.isNotBlank() }.distinct().sorted()
-
-        val filtered = raw.filter { item ->
-            // Local storage or local cache filter
-            val matchesLocal = !localOnly || item.hasLocalMedia || mediaCacheManager.isItemCached(item.id)
-
-            // Format type filter (All / Photos / Videos / Favorites)
-            val matchesKind = when (mediaFilter) {
-                MediaFilter.ALL -> true
-                MediaFilter.PHOTOS -> !item.isVideo
-                MediaFilter.VIDEOS -> item.isVideo
-                MediaFilter.FAVORITES -> extraState.favoriteIds.contains(item.id)
-            }
-
-            // Platform source filter
-            val matchesPlatform = platform == null || item.platform.equals(platform, ignoreCase = true)
-
-            // Search query filter
-            val matchesQuery = query.isBlank() ||
-                    item.id.toString() == query ||
-                    item.username.lowercase().contains(query) ||
-                    item.platform.lowercase().contains(query) ||
-                    item.displayUrl.lowercase().contains(query)
-
-            matchesLocal && matchesKind && matchesPlatform && matchesQuery
-        }.let { list ->
-            when (sortOrder) {
-                SortOrder.NEWEST -> list.sortedByDescending { it.id }
-                SortOrder.OLDEST -> list.sortedBy { it.id }
-            }
-        }
-
+        displayPrefsFlow,
+        creatorBundleFlow
+    ) { computed, stateBundle, displayPrefs, creatorBundle ->
         GalleryUiState(
-            items = raw,
-            filteredItems = filtered,
-            availablePlatforms = platforms,
-            selectedMediaFilter = mediaFilter,
-            sortOrder = sortOrder,
-            gridAspect = queryBundle.gridAspect,
-            isLocalOnly = localOnly,
-            selectedPlatform = platform,
-            searchQuery = queryBundle.query,
+            items = computed.items,
+            filteredItems = computed.filteredItems,
+            availablePlatforms = computed.availablePlatforms,
+            selectedMediaFilter = computed.selectedMediaFilter,
+            sortOrder = computed.sortOrder,
+            gridAspect = displayPrefs.gridAspect,
+            isLocalOnly = computed.isLocalOnly,
+            selectedPlatform = computed.selectedPlatform,
+            searchQuery = computed.searchQuery,
             isLoading = stateBundle.loading,
             errorMessage = stateBundle.error,
             activeViewerIndex = stateBundle.viewerIdx,
             serverUrl = stateBundle.activeProf.url,
             profiles = stateBundle.profileList,
             activeProfile = stateBundle.activeProf,
-            favoriteIds = extraState.favoriteIds,
-            autoCacheFavorites = extraState.autoCache,
-            cacheSizeMb = extraState.cacheSizeMb,
-            updateState = extraState.updateState,
-            creatorGroups = extraState.creatorGroups,
-            creatorSortOption = extraState.creatorSortOption
+            favoriteIds = displayPrefs.favoriteIds,
+            autoCacheFavorites = displayPrefs.autoCache,
+            cacheSizeMb = displayPrefs.cacheSizeMb,
+            updateState = displayPrefs.updateState,
+            creatorGroups = creatorBundle.groups,
+            creatorSortOption = creatorBundle.sortOption
         )
     }.stateIn(
         scope = viewModelScope,
@@ -291,6 +304,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     init {
         viewModelScope.launch(Dispatchers.IO) {
             mediaCacheManager.initializeCacheIndex()
+            _cacheSizeMb.value = mediaCacheManager.getCacheSizeBytesAsync() / (1024f * 1024f)
         }
         loadArchives()
         checkForUpdates(silent = true)
@@ -343,12 +357,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         repository.fetchDownloadStatus().onSuccess { resp ->
             val prevTasks = _downloadTasks.value
             _downloadTasks.value = resp.tasks
-            val newlyCompleted = resp.tasks.any { (k, t) ->
-                t.status == "completed" && prevTasks[k]?.status != "completed"
-            }
-            if (newlyCompleted) {
-                repository.fetchArchives().onSuccess { list ->
-                    _rawItems.value = mergePreservingDetails(list.sortedByDescending { it.id })
+            val completedArchiveIds = resp.tasks.entries
+                .filter { (k, t) -> t.status == "completed" && prevTasks[k]?.status != "completed" }
+                .map { (_, t) -> t.id }
+                .distinct()
+            if (completedArchiveIds.isNotEmpty()) {
+                val updatedMap = mutableMapOf<Long, ArchiveItem>()
+                for (aid in completedArchiveIds) {
+                    repository.fetchArchiveDetail(aid).onSuccess { detail ->
+                        loadedDetailIds.add(aid)
+                        updatedMap[aid] = detail
+                    }
+                }
+                if (updatedMap.isNotEmpty()) {
+                    _rawItems.value = _rawItems.value.map { updatedMap[it.id] ?: it }
                 }
             }
         }
@@ -366,10 +388,25 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 while (true) {
                     delay(1500)
                     pollDownloadStatus()
-                    repository.fetchArchives().onSuccess { list ->
-                        _rawItems.value = mergePreservingDetails(list.sortedByDescending { it.id })
-                        val tasksActive = _downloadTasks.value.values.any { it.status == "downloading" || it.status == "queued" || it.status == "started" }
-                        if (!list.any { it.downloadingLocal } && !tasksActive) {
+                    val tasksActive = _downloadTasks.value.values.any {
+                        it.status == "downloading" || it.status == "queued" || it.status == "started"
+                    }
+                    if (!tasksActive) {
+                        val downloadingIds = _rawItems.value.filter { it.downloadingLocal }.map { it.id }
+                        if (downloadingIds.isEmpty()) {
+                            return@launch
+                        }
+                        val refreshedMap = mutableMapOf<Long, ArchiveItem>()
+                        for (aid in downloadingIds) {
+                            repository.fetchArchiveDetail(aid).onSuccess { detail ->
+                                loadedDetailIds.add(aid)
+                                refreshedMap[aid] = detail
+                            }
+                        }
+                        if (refreshedMap.isNotEmpty()) {
+                            _rawItems.value = _rawItems.value.map { refreshedMap[it.id] ?: it }
+                        }
+                        if (!_rawItems.value.any { it.downloadingLocal }) {
                             return@launch
                         }
                     }
@@ -487,7 +524,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshCacheSize() {
-        _cacheSizeMb.value = mediaCacheManager.getCacheSizeBytes() / (1024f * 1024f)
+        viewModelScope.launch {
+            _cacheSizeMb.value = mediaCacheManager.getCacheSizeBytesAsync() / (1024f * 1024f)
+        }
     }
 
     fun clearMediaCache() {
@@ -706,7 +745,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun openViewer(index: Int) {
         _activeViewerIndex.value = index
-        uiState.value.items.getOrNull(index)?.let { item ->
+        uiState.value.filteredItems.getOrNull(index)?.let { item ->
             ensureArchiveDetails(item.id)
         }
     }
@@ -722,8 +761,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
             repository.triggerLocalDownload(rowId)
             delay(1000)
-            repository.fetchArchives().onSuccess {
-                _rawItems.value = it
+            repository.fetchArchives().onSuccess { list ->
+                _rawItems.value = mergePreservingDetails(list.sortedByDescending { it.id })
                 checkAndStartPolling()
             }
         }
@@ -767,10 +806,23 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private data class QueryBundle(
-        val bundle: FilterBundle,
-        val query: String,
-        val gridAspect: GridAspect
+    private data class ComputedLibrary(
+        val items: List<ArchiveItem>,
+        val filteredItems: List<ArchiveItem>,
+        val availablePlatforms: List<String>,
+        val selectedMediaFilter: MediaFilter,
+        val sortOrder: SortOrder,
+        val isLocalOnly: Boolean,
+        val selectedPlatform: String?,
+        val searchQuery: String
+    )
+
+    private data class DisplayPrefsBundle(
+        val gridAspect: GridAspect,
+        val favoriteIds: Set<Long>,
+        val autoCache: Boolean,
+        val cacheSizeMb: Float,
+        val updateState: UpdateState
     )
 
     private data class FilterBundle(
@@ -787,15 +839,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val viewerIdx: Int?,
         val activeProf: ServerProfile,
         val profileList: List<ServerProfile>
-    )
-
-    private data class ExtraState(
-        val favoriteIds: Set<Long>,
-        val autoCache: Boolean,
-        val cacheSizeMb: Float,
-        val updateState: UpdateState,
-        val creatorGroups: List<CreatorGroup>,
-        val creatorSortOption: CreatorSortOption
     )
 
     private data class CreatorBundle(

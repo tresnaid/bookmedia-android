@@ -173,7 +173,14 @@ data class ArchiveItem(
                 return "file://${cachedThumb.absolutePath}"
             }
         }
-        return resolveThumbnailCandidates(baseUrl).firstOrNull().orEmpty()
+        fun accept(raw: String): String? {
+            if (raw.isBlank() || raw.startsWith("file://", ignoreCase = true)) return null
+            return resolveUrl(baseUrl, raw)
+        }
+        if (thumbnailUrl.startsWith("/media/")) {
+            accept(thumbnailUrl)?.let { return it }
+        }
+        return resolveUrl(baseUrl, "/media/$id/thumb.jpg")
     }
 
     companion object {

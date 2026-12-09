@@ -19,6 +19,9 @@ class ProfilePreferences(context: Context) {
         context.getSharedPreferences("bookmedia_profiles_pref", Context.MODE_PRIVATE)
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    @Volatile private var cachedProfiles: List<ServerProfile>? = null
+    @Volatile private var cachedActiveId: String? = null
+    @Volatile private var cachedActiveProfile: ServerProfile? = null
 
     companion object {
         private const val KEY_PROFILES = "saved_server_profiles"
@@ -30,6 +33,7 @@ class ProfilePreferences(context: Context) {
     }
 
     fun getProfiles(): List<ServerProfile> {
+        cachedProfiles?.let { return it }
         val serialized = prefs.getString(KEY_PROFILES, null)
         if (serialized.isNullOrBlank()) {
             val defaultList = listOf(
@@ -38,23 +42,32 @@ class ProfilePreferences(context: Context) {
             saveProfiles(defaultList)
             return defaultList
         }
-        return try {
+        val parsed = try {
             json.decodeFromString<List<ServerProfile>>(serialized)
         } catch (e: Exception) {
             listOf(ServerProfile(id = "default", name = "Home WiFi", url = DEFAULT_URL))
         }
+        cachedProfiles = parsed
+        return parsed
     }
 
     fun saveProfiles(profiles: List<ServerProfile>) {
+        cachedProfiles = profiles
+        cachedActiveProfile = null
         val serialized = json.encodeToString(profiles)
         prefs.edit().putString(KEY_PROFILES, serialized).apply()
     }
 
     fun getActiveProfileId(): String {
-        return prefs.getString(KEY_ACTIVE_ID, "default") ?: "default"
+        cachedActiveId?.let { return it }
+        val id = prefs.getString(KEY_ACTIVE_ID, "default") ?: "default"
+        cachedActiveId = id
+        return id
     }
 
     fun setActiveProfileId(id: String) {
+        cachedActiveId = id
+        cachedActiveProfile = null
         prefs.edit().putString(KEY_ACTIVE_ID, id).apply()
     }
 
@@ -67,14 +80,19 @@ class ProfilePreferences(context: Context) {
     }
 
     fun getActiveProfile(): ServerProfile {
+        cachedActiveProfile?.let { return it }
         val list = getProfiles()
         val activeId = getActiveProfileId()
-        return list.firstOrNull { it.id == activeId } ?: list.firstOrNull() ?: ServerProfile(
+        val resolved = list.firstOrNull { it.id == activeId } ?: list.firstOrNull() ?: ServerProfile(
             id = "default",
             name = "Home WiFi",
             url = DEFAULT_URL
         )
+        cachedActiveProfile = resolved
+        return resolved
     }
+
+    fun getActiveToken(): String = getActiveProfile().token.trim()
 
     fun getFavoriteIds(): Set<Long> {
         val set = prefs.getStringSet(KEY_FAVORITES, emptySet()) ?: emptySet()

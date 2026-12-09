@@ -31,20 +31,16 @@ if [ ! -f "keystore/archie.keystore" ]; then
         -dname "CN=archie, OU=bookmedia, O=bookmedia, L=City, ST=State, C=US"
 fi
 
-echo "Building APK..."
-gradle assembleDebug --no-daemon
+echo "Building Release APK..."
+gradle assembleRelease --no-daemon
 
-APK_OUT="app/build/outputs/apk/debug/app-debug.apk"
+APK_OUT="app/build/outputs/apk/release/app-release.apk"
 if [ -f "$APK_OUT" ]; then
     echo "Copying APK to distribution locations..."
     cp "$APK_OUT" /home/tresnaid/project/bookmedia-gallery.apk 2>/dev/null || true
     cp "$APK_OUT" /home/tresnaid/project/bookmedia/src/bookmedia/web/archie.apk 2>/dev/null || true
-    cp "$APK_OUT" /home/tresnaid/project/bookmedia/src/bookmedia/web/bookmedia-gallery.apk 2>/dev/null || true
     mkdir -p /home/tresnaid/project/bookmedia/data/media/0 2>/dev/null || true
     cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/0/archie.apk 2>/dev/null || true
-    cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/0/archie-v0327.apk 2>/dev/null || true
-    cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/0/archie-v0328.apk 2>/dev/null || true
-    cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/0/bookmedia-gallery.apk 2>/dev/null || true
     mkdir -p /home/tresnaid/project/bookmedia/data/media/apk 2>/dev/null || true
     cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/apk/archie.apk 2>/dev/null || true
     cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/apk/bookmedia-gallery.apk 2>/dev/null || true
