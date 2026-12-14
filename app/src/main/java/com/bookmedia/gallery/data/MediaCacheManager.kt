@@ -1,13 +1,20 @@
 package com.bookmedia.gallery.data
 
+import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.bookmedia.gallery.model.ArchiveItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -157,6 +164,174 @@ class MediaCacheManager(
             getCachedThumbnailFile(item.id)
             true
         }.getOrDefault(false)
+    }
+
+    private val streamingHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .readTimeout(10, TimeUnit.MINUTES)
+            .build()
+    }
+
+    suspend fun downloadItemToDevice(
+        baseUrl: String,
+        item: ArchiveItem,
+        authToken: String = ""
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trimmedBase = baseUrl.trimEnd('/')
+            val entries = item.resolveMediaList(baseUrl, this@MediaCacheManager)
+            if (entries.isEmpty()) {
+                throw IllegalStateException("No media entries available")
+            }
+
+            var savedCount = 0
+            for (entry in entries) {
+                val defaultExt = if (entry.isVideo) "mp4" else "jpg"
+                val rawName = entry.filename.ifBlank {
+                    entry.url.substringBefore('?').substringBefore('#').substringAfterLast('/')
+                }.ifBlank { "archie_${item.id}_${entry.index}.$defaultExt" }
+                val cleanName = File(rawName).name.let { name ->
+                    if (name.contains('.')) name else "$name.$defaultExt"
+                }
+                val isVideo = entry.isVideo || ArchiveItem.isVideoFilename(cleanName)
+                val mimeType = mimeTypeFor(cleanName, isVideo)
+
+                val saved = if (entry.url.startsWith("file://", ignoreCase = true)) {
+                    val localFile = File(Uri.parse(entry.url).path ?: "")
+                    if (localFile.exists() && localFile.length() > 0L) {
+                        FileInputStream(localFile).use { input ->
+                            saveStreamToDeviceStorage(input, cleanName, mimeType, isVideo)
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    val downloadUrl = if (trimmedBase.isNotBlank()) {
+                        "$trimmedBase/api/archives/${item.id}/device-download?index=${entry.index}"
+                    } else {
+                        entry.url
+                    }
+                    if (downloadUrl.isBlank()) {
+                        false
+                    } else {
+                        val safeUrl = ArchiveItem.encodeUrlPath(downloadUrl)
+                        val reqBuilder = Request.Builder().url(safeUrl)
+                        val token = authToken.trim()
+                        if (token.isNotBlank() && trimmedBase.isNotBlank() && safeUrl.startsWith(trimmedBase, ignoreCase = true)) {
+                            reqBuilder.header("Authorization", "Bearer $token")
+                        }
+                        streamingHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+                            if (!response.isSuccessful) {
+                                false
+                            } else {
+                                val body = response.body ?: return@use false
+                                body.byteStream().use { input ->
+                                    saveStreamToDeviceStorage(input, cleanName, mimeType, isVideo)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (saved) savedCount++
+            }
+
+            if (savedCount == 0) {
+                throw IllegalStateException("Failed to save media to device")
+            }
+            savedCount
+        }
+    }
+
+    private fun saveStreamToDeviceStorage(
+        input: InputStream,
+        displayName: String,
+        mimeType: String,
+        isVideo: Boolean
+    ): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val collection = if (isVideo) {
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            }
+            val relativePath = if (isVideo) {
+                "${Environment.DIRECTORY_MOVIES}/Archie"
+            } else {
+                "${Environment.DIRECTORY_PICTURES}/Archie"
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(collection, values) ?: return false
+            return try {
+                val copied = resolver.openOutputStream(uri)?.use { output ->
+                    input.copyTo(output, bufferSize = 32768)
+                } ?: 0L
+                if (copied <= 0L) {
+                    resolver.delete(uri, null, null)
+                    false
+                } else {
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    true
+                }
+            } catch (e: Exception) {
+                resolver.delete(uri, null, null)
+                false
+            }
+        } else {
+            val targetDir = try {
+                @Suppress("DEPRECATION")
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Archie").apply {
+                    if (!exists()) mkdirs()
+                }
+            } catch (_: Exception) {
+                File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Archie").apply {
+                    if (!exists()) mkdirs()
+                }
+            }
+            val outFile = File(targetDir, displayName)
+            val tempFile = File(targetDir, "$displayName.tmp")
+            return try {
+                val copied = FileOutputStream(tempFile).use { output ->
+                    input.copyTo(output, bufferSize = 32768)
+                }
+                if (copied > 0L) {
+                    if (outFile.exists()) outFile.delete()
+                    tempFile.renameTo(outFile)
+                    true
+                } else {
+                    tempFile.delete()
+                    false
+                }
+            } catch (_: Exception) {
+                tempFile.delete()
+                false
+            }
+        }
+    }
+
+    private fun mimeTypeFor(filename: String, isVideo: Boolean): String {
+        val lower = filename.lowercase()
+        return when {
+            lower.endsWith(".mp4") -> "video/mp4"
+            lower.endsWith(".mov") -> "video/quicktime"
+            lower.endsWith(".webm") -> "video/webm"
+            lower.endsWith(".mkv") -> "video/x-matroska"
+            lower.endsWith(".m4v") -> "video/x-m4v"
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".webp") -> "image/webp"
+            lower.endsWith(".gif") -> "image/gif"
+            lower.endsWith(".avif") -> "image/avif"
+            isVideo -> "video/mp4"
+            else -> "image/jpeg"
+        }
     }
 
     private fun downloadToFile(urlString: String, destinationFile: File, authToken: String = ""): Boolean {

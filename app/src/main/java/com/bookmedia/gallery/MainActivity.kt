@@ -42,6 +42,20 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
         val action = intent.action ?: return
+        val uri = intent.data
+        if (action == Intent.ACTION_VIEW && uri != null && uri.scheme == "archie" && uri.host == "auth") {
+            val token = uri.getQueryParameter("token").orEmpty()
+            val email = uri.getQueryParameter("email").orEmpty()
+            val name = uri.getQueryParameter("name").orEmpty()
+            val role = uri.getQueryParameter("role").orEmpty()
+            val error = uri.getQueryParameter("error").orEmpty()
+            intent.data = null
+            intent.action = null
+            viewModel.handleOAuthCallback(token, email, name, role, error) { message ->
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
 
         val sharedText = extractSharedText(intent)

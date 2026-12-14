@@ -25,6 +25,16 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Passport OIDC deep-link callback -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="archie"
+                    android:host="auth"
+                    android:pathPrefix="/callback" />
+            </intent-filter>
             <!-- Share target for single items (text, URL, social media shares) -->
             <intent-filter android:label="archie">
                 <action android:name="android.intent.action.SEND" />

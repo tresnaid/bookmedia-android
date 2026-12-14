@@ -313,6 +313,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _downloadTasks = MutableStateFlow<Map<String, DownloadTaskInfo>>(emptyMap())
     val downloadTasks: StateFlow<Map<String, DownloadTaskInfo>> = _downloadTasks.asStateFlow()
 
+    private val _downloadingToDeviceIds = MutableStateFlow<Set<Long>>(emptySet())
+    val downloadingToDeviceIds: StateFlow<Set<Long>> = _downloadingToDeviceIds.asStateFlow()
+
+    private val _downloadedToDeviceIds = MutableStateFlow<Set<Long>>(emptySet())
+    val downloadedToDeviceIds: StateFlow<Set<Long>> = _downloadedToDeviceIds.asStateFlow()
+
     fun getTaskForMedia(archiveId: Long, mediaIndex: Int): DownloadTaskInfo? {
         val key = "${archiveId}_${mediaIndex}"
         return _downloadTasks.value[key]
@@ -642,7 +648,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val targetId = profileId ?: UUID.randomUUID().toString()
 
         val existingIndex = currentList.indexOfFirst { it.id == targetId }
-        val updatedProfile = ServerProfile(id = targetId, name = sanitizedName, url = sanitizedUrl, token = sanitizedToken)
+        val existing = if (existingIndex >= 0) currentList[existingIndex] else null
+        val updatedProfile = ServerProfile(
+            id = targetId,
+            name = sanitizedName,
+            url = sanitizedUrl,
+            token = sanitizedToken.ifBlank { existing?.token ?: "" },
+            userEmail = existing?.userEmail ?: "",
+            userName = existing?.userName ?: "",
+            userRole = existing?.userRole ?: ""
+        )
 
         if (existingIndex >= 0) {
             currentList[existingIndex] = updatedProfile
@@ -665,6 +680,55 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (_activeProfile.value.id == profileId) {
             switchProfile(updated.first().id)
         }
+    }
+
+    fun handleOAuthCallback(
+        token: String,
+        email: String,
+        name: String,
+        role: String,
+        error: String,
+        onResult: (String) -> Unit
+    ) {
+        if (error.isNotBlank()) {
+            onResult("Sign in failed: $error")
+            return
+        }
+        val cleanToken = token.trim()
+        if (cleanToken.isBlank()) {
+            onResult("Sign in failed: missing session token")
+            return
+        }
+        val active = _activeProfile.value
+        val updatedProfile = active.copy(
+            token = cleanToken,
+            userEmail = email.trim(),
+            userName = name.trim(),
+            userRole = role.trim()
+        )
+        val currentList = _profiles.value.map {
+            if (it.id == active.id) updatedProfile else it
+        }
+        profilePrefs.saveProfiles(currentList)
+        _profiles.value = currentList
+        _activeProfile.value = updatedProfile
+        repository.updateAuthToken(cleanToken)
+        loadArchives()
+        val label = name.ifBlank { email }.ifBlank { "Passport" }
+        onResult("Signed in as $label")
+    }
+
+    fun signOutActiveProfile() {
+        val active = _activeProfile.value
+        val cleared = active.copy(token = "", userEmail = "", userName = "", userRole = "")
+        val currentList = _profiles.value.map {
+            if (it.id == active.id) cleared else it
+        }
+        profilePrefs.saveProfiles(currentList)
+        _profiles.value = currentList
+        _activeProfile.value = cleared
+        repository.updateAuthToken("")
+        loadArchives()
     }
 
     private fun triggerFilterLoading() {
@@ -768,6 +832,35 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun downloadToDevice(rowId: Long, onResult: (String) -> Unit = {}) {
+        if (_downloadingToDeviceIds.value.contains(rowId)) return
+        _downloadingToDeviceIds.value = _downloadingToDeviceIds.value + rowId
+        viewModelScope.launch {
+            try {
+                val item = ensureArchiveDetailsNow(rowId)
+                    ?: _rawItems.value.firstOrNull { it.id == rowId }
+                if (item == null) {
+                    onResult("Archive not found")
+                    return@launch
+                }
+
+                mediaCacheManager.downloadItemToDevice(
+                    baseUrl = repository.getBaseUrl(),
+                    item = item,
+                    authToken = repository.getAuthToken()
+                ).onSuccess { count ->
+                    _downloadedToDeviceIds.value = _downloadedToDeviceIds.value + rowId
+                    val msg = if (count == 1) "Saved to device" else "Saved $count files to device"
+                    onResult(msg)
+                }.onFailure { err ->
+                    onResult(err.message ?: "Failed to download to device")
+                }
+            } finally {
+                _downloadingToDeviceIds.value = _downloadingToDeviceIds.value - rowId
+            }
+        }
+    }
+
     fun handleSharedText(sharedText: String, onResult: (String) -> Unit) {
         val urlRegex = Regex("https?://[\\w\\d:#@%/;$()~_?\\+-=\\\\.&]+")
         val matches = urlRegex.findAll(sharedText)
@@ -785,10 +878,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (submitPayload.isBlank()) return
 
         viewModelScope.launch {
-            repository.submitUrl(submitPayload, threadId = 1)
+            repository.submitUrl(submitPayload)
                 .onSuccess {
                     val count = if (matches.size > 1) " (${matches.size} links)" else ""
-                    onResult("Queued for download & archive$count → Topic 1")
+                    onResult("Queued for download & archive$count")
                     delay(1500)
                     loadArchives()
                 }

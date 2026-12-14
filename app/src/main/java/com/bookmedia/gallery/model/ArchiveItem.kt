@@ -33,6 +33,7 @@ data class ArchiveItem(
     @SerialName("canonical_url") val canonicalUrl: String = "",
     val username: String = "",
     @SerialName("thumbnail_url") val thumbnailUrl: String = "",
+    @SerialName("preview_url") val previewUrl: String = "",
     @SerialName("local_url") val localUrl: String = "",
     @SerialName("local_files") val localFiles: List<LocalMediaFile> = emptyList(),
     @SerialName("stored_locally") val storedLocally: Boolean = false,
@@ -181,6 +182,16 @@ data class ArchiveItem(
             accept(thumbnailUrl)?.let { return it }
         }
         return resolveUrl(baseUrl, "/media/$id/thumb.jpg")
+    }
+
+    fun resolvePreviewUrl(baseUrl: String): String {
+        if (previewUrl.isNotBlank() && !previewUrl.startsWith("file://", ignoreCase = true)) {
+            return resolveUrl(baseUrl, previewUrl)
+        }
+        if (isVideo) {
+            return resolveUrl(baseUrl, "/media/$id/preview.webp")
+        }
+        return ""
     }
 
     companion object {

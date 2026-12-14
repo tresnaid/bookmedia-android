@@ -2,6 +2,8 @@ package com.bookmedia.gallery.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -58,9 +60,11 @@ import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -129,8 +133,12 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
+import coil.imageLoader
 import coil.request.ImageRequest
 import com.bookmedia.gallery.BuildConfig
 import com.bookmedia.gallery.data.DownloadTaskInfo
@@ -312,6 +320,44 @@ fun UpdateBanner(
                 }
             }
         }
+        is UpdateState.Error -> {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(4.dp),
+                color = SurfaceElevated,
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFB3263E))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = updateState.message,
+                        fontSize = 12.sp,
+                        color = Color(0xFFB3263E),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Dismiss",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
         else -> {}
     }
 }
@@ -321,6 +367,8 @@ fun UpdateBanner(
 fun GalleryScreen(viewModel: GalleryViewModel) {
     val state by viewModel.uiState.collectAsState()
     val downloadTasks by viewModel.downloadTasks.collectAsState()
+    val downloadingToDeviceIds by viewModel.downloadingToDeviceIds.collectAsState()
+    val downloadedToDeviceIds by viewModel.downloadedToDeviceIds.collectAsState()
     var selectedSection by remember { mutableStateOf(MainGallerySection.MEDIA) }
     var selectedCreator by remember { mutableStateOf<String?>(null) }
     var creatorSearchQuery by remember { mutableStateOf("") }
@@ -465,7 +513,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                                 }
                                 state.filteredItems.isEmpty() -> {
                                     Text(
-                                        text = if (state.isLocalOnly) "No locally stored media found" else "No matching media found",
+                                        text = if (state.isLocalOnly) "No server-stored media found" else "No matching media found",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = TextSecondary,
                                         modifier = Modifier.align(Alignment.Center)
@@ -639,6 +687,13 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                     selectedCreator = creator
                 },
                 downloadTasks = downloadTasks,
+                downloadingToDeviceIds = downloadingToDeviceIds,
+                downloadedToDeviceIds = downloadedToDeviceIds,
+                onDownloadToDevice = { rowId ->
+                    viewModel.downloadToDevice(rowId) { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
                 onStartMediaDownload = viewModel::startMediaDownload,
                 onCancelMediaDownload = viewModel::cancelMediaDownload,
                 onEnsureDetails = viewModel::ensureArchiveDetails,
@@ -656,6 +711,13 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                 isFavorite = viewModel.isFavorite(readerItem.id),
                 onToggleFavorite = { viewModel.toggleFavorite(readerItem.id) },
                 downloadTasks = downloadTasks,
+                isDownloadingToDevice = downloadingToDeviceIds.contains(readerItem.id),
+                isDownloadedToDevice = downloadedToDeviceIds.contains(readerItem.id),
+                onDownloadToDevice = {
+                    viewModel.downloadToDevice(readerItem.id) { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
                 onStartMediaDownload = viewModel::startMediaDownload,
                 onCancelMediaDownload = viewModel::cancelMediaDownload,
                 authToken = state.activeProfile?.token ?: viewModel.getAuthToken(),
@@ -664,6 +726,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
         }
 
         if (showSettingsDialog) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
             ServerProfilesScreen(
                 profiles = state.profiles,
                 activeProfile = state.activeProfile,
@@ -676,6 +739,14 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                 },
                 onDeleteProfile = {
                     viewModel.deleteProfile(it.id)
+                },
+                onSignInWithPassport = { profile ->
+                    val base = profile.url.trim().trimEnd('/')
+                    val loginUri = Uri.parse("$base/api/auth/login?appRedirect=archie%3A%2F%2Fauth%2Fcallback")
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, loginUri))
+                },
+                onSignOut = {
+                    viewModel.signOutActiveProfile()
                 },
                 onDismiss = { showSettingsDialog = false }
             )
@@ -1266,23 +1337,6 @@ fun MediaGridThumbnail(
             }
         }
 
-        if (isFavorite) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(4.dp)
-                    .size(16.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Favorite,
-                    contentDescription = "Favorite",
-                    tint = Accent,
-                    modifier = Modifier.size(13.dp)
-                )
-            }
-        }
-
         if (item.downloadingLocal) {
             Box(
                 modifier = Modifier
@@ -1336,7 +1390,7 @@ fun MediaGridThumbnail(
                     .padding(3.dp)
             ) {
                 Text(
-                    text = "${item.localCount}/${item.totalMediaCount} local",
+                    text = "${item.localCount}/${item.totalMediaCount} server",
                     color = Color(0xFFE2B96D),
                     fontSize = 8.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -1346,6 +1400,22 @@ fun MediaGridThumbnail(
         }
 
         if (item.isCarousel || item.totalMediaCount > 1) {
+            if (isFavorite) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(4.dp)
+                        .size(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Favorite,
+                        contentDescription = "Favorite",
+                        tint = Accent,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
             MediaBreakdownBadge(
                 videoCount = item.videoCount,
                 photoCount = item.photoCount,
@@ -1356,6 +1426,41 @@ fun MediaGridThumbnail(
                     .clip(RoundedCornerShape(4.dp))
                     .clickable { onOpenVerticalReader(item) }
             )
+        } else {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isFavorite) {
+                    Box(
+                        modifier = Modifier.size(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Favorite,
+                            contentDescription = "Favorite",
+                            tint = Accent,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = Color(0xFF1E1715).copy(alpha = 0.88f)
+                ) {
+                    Icon(
+                        imageVector = if (item.isVideo) Icons.Default.Videocam else Icons.Default.Image,
+                        contentDescription = if (item.isVideo) "Video" else "Image",
+                        tint = Color.White,
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp, vertical = 3.dp)
+                            .size(12.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -1374,6 +1479,9 @@ fun MediaViewerOverlay(
     onOpenVerticalReader: (ArchiveItem) -> Unit = {},
     onSelectCreator: (String) -> Unit = {},
     downloadTasks: Map<String, DownloadTaskInfo> = emptyMap(),
+    downloadingToDeviceIds: Set<Long> = emptySet(),
+    downloadedToDeviceIds: Set<Long> = emptySet(),
+    onDownloadToDevice: (Long) -> Unit = {},
     onStartMediaDownload: (Long, Int) -> Unit = { _, _ -> },
     onCancelMediaDownload: (Long, Int) -> Unit = { _, _ -> },
     onEnsureDetails: (Long) -> Unit = {},
@@ -1458,10 +1566,11 @@ fun MediaViewerOverlay(
 
         // Always-visible subtle status indicator at top right (streaming vs server stored vs device cache vs downloading)
         if (currentPost != null) {
-            val isCachedLocally = cacheManager.isItemCached(currentPost.id)
+            val isCachedLocally = cacheManager.isItemCached(currentPost.id) || downloadedToDeviceIds.contains(currentPost.id)
             val isStoredOnServer = currentPost.isFullyLocal
             val isPartiallyOnServer = currentPost.isPartiallyLocal
-            val isDownloading = currentPost.downloadingLocal
+            val isDownloadingToDevice = downloadingToDeviceIds.contains(currentPost.id)
+            val isDownloading = currentPost.downloadingLocal || isDownloadingToDevice
 
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -1668,25 +1777,15 @@ fun MediaViewerOverlay(
                                         )
                                     }
                                 }
-                                if (item.hasLocalMedia) {
-                                    Box(
-                                        modifier = Modifier.size(44.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            Icons.Default.DownloadDone,
-                                            contentDescription = "Saved to server",
-                                            tint = Color(0xFF6FAA7F),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                } else {
+                                val isDownloadingToDevice = downloadingToDeviceIds.contains(item.id)
+                                val isDownloadedToDevice = downloadedToDeviceIds.contains(item.id)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
-                                        onClick = { onRequestLocalDownload(item.id) },
-                                        enabled = !item.downloadingLocal,
+                                        onClick = { onDownloadToDevice(item.id) },
+                                        enabled = !isDownloadingToDevice,
                                         modifier = Modifier.size(44.dp)
                                     ) {
-                                        if (item.downloadingLocal) {
+                                        if (isDownloadingToDevice) {
                                             CircularProgressIndicator(
                                                 modifier = Modifier.size(18.dp),
                                                 strokeWidth = 2.dp,
@@ -1694,11 +1793,46 @@ fun MediaViewerOverlay(
                                             )
                                         } else {
                                             Icon(
-                                                imageVector = Icons.Default.CloudDownload,
-                                                contentDescription = "Save to server",
-                                                tint = Color.White,
+                                                imageVector = if (isDownloadedToDevice) Icons.Default.DownloadDone else Icons.Default.Download,
+                                                contentDescription = "Download to device",
+                                                tint = if (isDownloadedToDevice) Color(0xFF6FAA7F) else Color.White,
                                                 modifier = Modifier.size(20.dp)
                                             )
+                                        }
+                                    }
+
+                                    if (item.hasLocalMedia) {
+                                        Box(
+                                            modifier = Modifier.size(44.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Default.CloudDone,
+                                                contentDescription = "Saved to server",
+                                                tint = Color(0xFF6FAA7F),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    } else {
+                                        IconButton(
+                                            onClick = { onRequestLocalDownload(item.id) },
+                                            enabled = !item.downloadingLocal,
+                                            modifier = Modifier.size(44.dp)
+                                        ) {
+                                            if (item.downloadingLocal) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = TextPrimary
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Default.CloudDownload,
+                                                    contentDescription = "Save to server",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1740,6 +1874,7 @@ fun PostMediaViewer(
             VideoPlayerPage(
                 videoUrl = entry.url,
                 thumbnailUrl = entry.thumbnailUrl.ifBlank { post.resolveThumbnailUrl(baseUrl, cacheManager) },
+                previewUrl = if (entry.index == 1) post.resolvePreviewUrl(baseUrl) else "",
                 isActive = isActivePost,
                 authToken = authToken,
                 onPlayerReady = onActivePlayerChanged,
@@ -1783,6 +1918,7 @@ fun PostMediaViewer(
                     VideoPlayerPage(
                         videoUrl = entry.url,
                         thumbnailUrl = entry.thumbnailUrl.ifBlank { post.resolveThumbnailUrl(baseUrl, cacheManager) },
+                        previewUrl = if (entry.index == 1) post.resolvePreviewUrl(baseUrl) else "",
                         isActive = isEntryActive,
                         authToken = authToken,
                         onPlayerReady = { player ->
@@ -1881,11 +2017,28 @@ fun PostMediaViewer(
 }
 
 @Composable
+private fun rememberAnimatedImageLoader(): ImageLoader {
+    val context = LocalContext.current
+    return remember(context) {
+        context.imageLoader.newBuilder()
+            .components {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(ImageDecoderDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
+            }
+            .build()
+    }
+}
+
+@Composable
 fun PhotoViewerPage(
     imageUrl: String,
     thumbnailUrl: String = ""
 ) {
     val context = LocalContext.current
+    val animatedImageLoader = rememberAnimatedImageLoader()
     var isFullLoaded by remember(imageUrl) { mutableStateOf(false) }
     var isFullFailed by remember(imageUrl) { mutableStateOf(false) }
 
@@ -1906,12 +2059,13 @@ fun PhotoViewerPage(
             )
         }
 
-        // 2. High-resolution / Full HD foreground layer
+        // 2. High-resolution / Full HD foreground layer (animates GIF/WebP in detail view)
         AsyncImage(
             model = ImageRequest.Builder(context)
                 .data(imageUrl)
                 .crossfade(250)
                 .build(),
+            imageLoader = animatedImageLoader,
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
@@ -1967,6 +2121,7 @@ fun PhotoViewerPage(
 fun VideoPlayerPage(
     videoUrl: String,
     thumbnailUrl: String = "",
+    previewUrl: String = "",
     isActive: Boolean,
     authToken: String = "",
     onPlayerReady: (ExoPlayer?) -> Unit = {},
@@ -1980,17 +2135,19 @@ fun VideoPlayerPage(
     onCancelDownload: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val animatedImageLoader = rememberAnimatedImageLoader()
 
     val isTaskCompleted = downloadTask?.status == "completed" || (downloadTask != null && downloadTask.percent >= 100f)
     val effectiveLocal = isLocal || isTaskCompleted
     val effectiveUrl = if (videoUrl.isNotBlank()) videoUrl else if (isTaskCompleted && fallbackUrl.isNotBlank()) fallbackUrl else ""
 
-    // If video is not downloaded to local yet or source is unavailable, ALWAYS render the thumbnail cover
+    // If video is not downloaded to local yet or source is unavailable, render animated preview (if available) over static thumbnail
     if (!effectiveLocal || effectiveUrl.isBlank()) {
         DisposableEffect(Unit) {
             onPlayerReady(null)
             onDispose { }
         }
+        var previewFailed by remember(previewUrl) { mutableStateOf(previewUrl.isBlank()) }
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
@@ -2005,7 +2162,20 @@ fun VideoPlayerPage(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
-            } else {
+            }
+            if (previewUrl.isNotBlank() && !previewFailed) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(previewUrl)
+                        .crossfade(false)
+                        .build(),
+                    imageLoader = animatedImageLoader,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                    onError = { previewFailed = true }
+                )
+            } else if (thumbnailUrl.isBlank()) {
                 Text(
                     text = "Media in cloud",
                     color = Color.White.copy(alpha = 0.6f),
@@ -2329,12 +2499,13 @@ fun ServerProfilesScreen(
     onSelectProfile: (com.bookmedia.gallery.data.ServerProfile) -> Unit,
     onAddOrUpdateProfile: (name: String, url: String, token: String, id: String?) -> Unit,
     onDeleteProfile: (com.bookmedia.gallery.data.ServerProfile) -> Unit,
+    onSignInWithPassport: (com.bookmedia.gallery.data.ServerProfile) -> Unit = {},
+    onSignOut: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var isAdding by remember { mutableStateOf(false) }
     var profileName by remember { mutableStateOf("") }
-    var profileUrl by remember { mutableStateOf("http://192.168.18.11:8080") }
-    var profileToken by remember { mutableStateOf("") }
+    var profileUrl by remember { mutableStateOf("http://192.168.18.64:8080") }
 
     Surface(modifier = Modifier.fillMaxSize(), color = BackgroundLight) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -2413,16 +2584,19 @@ fun ServerProfilesScreen(
                                     ) {
                                         Text(profile.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
                                         if (profile.token.isNotBlank()) {
+                                            val accountLabel = profile.userEmail.ifBlank { profile.userName }.ifBlank { "Signed in" }
                                             Surface(
                                                 color = Accent.copy(alpha = 0.12f),
                                                 shape = RoundedCornerShape(4.dp)
                                             ) {
                                                 Text(
-                                                    "Auth",
+                                                    accountLabel,
                                                     fontSize = 10.sp,
                                                     color = Accent,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                 )
                                             }
                                         }
@@ -2440,6 +2614,32 @@ fun ServerProfilesScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (isActive) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (profile.token.isBlank()) {
+                                            TextButton(
+                                                onClick = { onSignInWithPassport(profile) },
+                                                modifier = Modifier
+                                                    .height(36.dp)
+                                                    .background(Accent, RoundedCornerShape(6.dp))
+                                            ) {
+                                                Text("Sign in with Passport", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        } else {
+                                            TextButton(
+                                                onClick = onSignOut,
+                                                modifier = Modifier
+                                                    .height(36.dp)
+                                                    .background(BorderSubtle, RoundedCornerShape(6.dp))
+                                            ) {
+                                                Text("Sign out", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             if (profiles.size > 1 && !isActive) {
                                 IconButton(onClick = { onDeleteProfile(profile) }) {
@@ -2498,29 +2698,11 @@ fun ServerProfilesScreen(
                                     unfocusedBorderColor = BorderSubtle
                                 )
                             )
-                            OutlinedTextField(
-                                value = profileToken,
-                                onValueChange = { profileToken = it },
-                                label = { Text("API Token (DASHBOARD_TOKEN)") },
-                                placeholder = { Text("Optional - for remote/token-secured server") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(8.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.White,
-                                    unfocusedContainerColor = Color.White,
-                                    focusedTextColor = TextPrimary,
-                                    unfocusedTextColor = TextPrimary,
-                                    focusedBorderColor = BorderSubtle,
-                                    unfocusedBorderColor = BorderSubtle
-                                )
-                            )
                             TextButton(
                                 onClick = {
                                     if (profileUrl.isNotBlank()) {
-                                        onAddOrUpdateProfile(profileName, profileUrl, profileToken, null)
+                                        onAddOrUpdateProfile(profileName, profileUrl, "", null)
                                         profileName = ""
-                                        profileToken = ""
                                         isAdding = false
                                     }
                                 },
@@ -2754,6 +2936,9 @@ fun VerticalAlbumReaderScreen(
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
     downloadTasks: Map<String, DownloadTaskInfo> = emptyMap(),
+    isDownloadingToDevice: Boolean = false,
+    isDownloadedToDevice: Boolean = false,
+    onDownloadToDevice: () -> Unit = {},
     onStartMediaDownload: (Long, Int) -> Unit = { _, _ -> },
     onCancelMediaDownload: (Long, Int) -> Unit = { _, _ -> },
     authToken: String = "",
@@ -2827,6 +3012,7 @@ fun VerticalAlbumReaderScreen(
                             VideoPlayerPage(
                                 videoUrl = entry.url,
                                 thumbnailUrl = entry.thumbnailUrl,
+                                previewUrl = if (entry.index == 1) item.resolvePreviewUrl(baseUrl) else "",
                                 isActive = (idx == activeVideoIdx),
                                 authToken = authToken,
                                 onVideoAspectRatio = { ratio -> videoAspectRatio = ratio },
@@ -2949,6 +3135,25 @@ fun VerticalAlbumReaderScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            IconButton(
+                onClick = onDownloadToDevice,
+                enabled = !isDownloadingToDevice,
+                modifier = Modifier.size(44.dp)
+            ) {
+                if (isDownloadingToDevice) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isDownloadedToDevice) Icons.Default.DownloadDone else Icons.Default.Download,
+                        contentDescription = "Download to device",
+                        tint = if (isDownloadedToDevice) Color(0xFF6FAA7F) else Color.White
+                    )
+                }
+            }
             IconButton(
                 onClick = onToggleFavorite,
                 modifier = Modifier.size(44.dp)

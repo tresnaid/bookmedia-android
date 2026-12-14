@@ -151,13 +151,14 @@ class BookmediaRepository(
         }
     }
 
-    suspend fun submitUrl(url: String, threadId: Int = 1): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun submitUrl(url: String, threadId: Int? = null): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val targetThread = if (threadId >= 1) threadId else 1
             val jsonPayload = buildJsonObject {
                 put("urls", url)
                 put("keep_local", true)
-                put("thread_id", targetThread)
+                if (threadId != null && threadId >= 1) {
+                    put("thread_id", threadId)
+                }
             }.toString()
             val request = Request.Builder()
                 .url("$baseUrl/api/submit")

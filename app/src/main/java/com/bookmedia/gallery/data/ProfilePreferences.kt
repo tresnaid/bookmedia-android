@@ -11,7 +11,10 @@ data class ServerProfile(
     val id: String,
     val name: String,
     val url: String,
-    val token: String = ""
+    val token: String = "",
+    val userEmail: String = "",
+    val userName: String = "",
+    val userRole: String = ""
 )
 
 class ProfilePreferences(context: Context) {
