@@ -14,6 +14,7 @@ data class ServerProfile(
     val token: String = "",
     val userEmail: String = "",
     val userName: String = "",
+    val userPicture: String = "",
     val userRole: String = ""
 )
 
@@ -28,6 +29,7 @@ class ProfilePreferences(context: Context) {
 
     companion object {
         private const val KEY_PROFILES = "saved_server_profiles"
+        private const val KEY_BLUR_MEDIA = "blur_media"
         private const val KEY_ACTIVE_ID = "active_profile_id"
         private const val KEY_GRID_ASPECT = "grid_aspect"
         private const val KEY_FAVORITES = "user_favorites_set"
@@ -80,6 +82,14 @@ class ProfilePreferences(context: Context) {
 
     fun setGridAspect(value: String) {
         prefs.edit().putString(KEY_GRID_ASPECT, value).apply()
+    }
+
+    fun getBlurMedia(): Boolean {
+        return prefs.getBoolean(KEY_BLUR_MEDIA, false)
+    }
+
+    fun setBlurMedia(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BLUR_MEDIA, enabled).apply()
     }
 
     fun getActiveProfile(): ServerProfile {

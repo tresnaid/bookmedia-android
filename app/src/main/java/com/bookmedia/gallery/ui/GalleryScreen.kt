@@ -47,8 +47,10 @@ import androidx.compose.foundation.lazy.itemsIndexed as lazyListItemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -76,6 +78,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -86,6 +90,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -114,6 +119,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -128,6 +134,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
@@ -154,6 +161,30 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
+private fun Modifier.privacyBlur(enabled: Boolean): Modifier =
+    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) this.blur(26.dp) else this
+
+@Composable
+private fun PrivacyBlurOverlay(enabled: Boolean, showIcon: Boolean = false) {
+    if (!enabled) return
+    val veilAlpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.22f else 0.94f
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF1E1715).copy(alpha = veilAlpha)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (showIcon || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            Icon(
+                imageVector = Icons.Default.VisibilityOff,
+                contentDescription = "Media blurred",
+                tint = Color.White.copy(alpha = 0.7f),
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
 @Composable
 fun UpdateBanner(
     updateState: UpdateState,
@@ -165,74 +196,84 @@ fun UpdateBanner(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(4.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = SurfaceElevated,
                 border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Accent.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.CloudDownload,
                             contentDescription = "Update Available",
                             tint = Accent,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Update available · v${updateState.version.versionName}",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (updateState.version.changelog.isNotBlank()) {
                             Text(
-                                text = "New Version: v${updateState.version.versionName}",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = TextPrimary
+                                text = updateState.version.changelog,
+                                fontSize = 11.sp,
+                                color = TextSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            if (updateState.version.changelog.isNotBlank()) {
-                                Text(
-                                    text = updateState.version.changelog,
-                                    fontSize = 11.sp,
-                                    color = TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         }
                     }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(2.dp),
-                            color = Accent,
-                            modifier = Modifier.clickable(onClick = onUpdate)
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Accent,
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onUpdate)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp)
                         ) {
                             Text(
-                                text = "Update Now",
+                                text = "Update",
                                 color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
                             )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.size(26.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Dismiss",
-                                tint = TextSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Dismiss",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
             }
@@ -241,15 +282,16 @@ fun UpdateBanner(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(4.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = SurfaceElevated,
                 border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -257,27 +299,26 @@ fun UpdateBanner(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Downloading Update...",
+                            text = "Downloading update...",
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             color = TextPrimary
                         )
                         Text(
                             text = "${(updateState.progress * 100).toInt()}%",
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
                             color = Accent
                         )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
                     LinearProgressIndicator(
                         progress = { updateState.progress },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(2.dp)),
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
                         color = Accent,
-                        trackColor = Color(0xFFDFD7CA)
+                        trackColor = BorderSubtle
                     )
                 }
             }
@@ -286,10 +327,10 @@ fun UpdateBanner(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(4.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = SurfaceElevated,
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2E7D32))
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2F6B45).copy(alpha = 0.45f))
             ) {
                 Row(
                     modifier = Modifier
@@ -299,23 +340,31 @@ fun UpdateBanner(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Update downloaded. Ready to install!",
-                        fontSize = 12.sp,
+                        text = "Update ready to install",
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF2E7D32)
+                        color = Color(0xFF2F6B45),
+                        modifier = Modifier.weight(1f)
                     )
                     Surface(
-                        shape = RoundedCornerShape(2.dp),
-                        color = Color(0xFF2E7D32),
-                        modifier = Modifier.clickable(onClick = onUpdate)
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFF2F6B45),
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onUpdate)
                     ) {
-                        Text(
-                            text = "Install",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        ) {
+                            Text(
+                                text = "Install",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                 }
             }
@@ -324,10 +373,10 @@ fun UpdateBanner(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(4.dp),
-                color = SurfaceElevated,
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFB3263E))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFFDF2F2),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFEBC8C8))
             ) {
                 Row(
                     modifier = Modifier
@@ -339,19 +388,19 @@ fun UpdateBanner(
                     Text(
                         text = updateState.message,
                         fontSize = 12.sp,
-                        color = Color(0xFFB3263E),
+                        color = Color(0xFF9E2A2B),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Dismiss",
-                            tint = TextSecondary,
+                            tint = Color(0xFF9E2A2B),
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -428,6 +477,8 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                         onToggleLocal = viewModel::toggleLocalOnly,
                         isFavoritesOnly = state.selectedMediaFilter == MediaFilter.FAVORITES,
                         onToggleFavoritesOnly = viewModel::toggleFavoritesOnly,
+                        isBlurMedia = state.isBlurMedia,
+                        onToggleBlurMedia = viewModel::toggleBlurMedia,
                         sortOrder = state.sortOrder,
                         onToggleSort = viewModel::toggleSortOrder,
                         onOpenSearch = { showSearch = !showSearch },
@@ -439,6 +490,41 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                         onUpdate = { viewModel.downloadAndInstallUpdate(context) },
                         onDismiss = viewModel::dismissUpdateBanner
                     )
+                    if (state.isOfflineMode) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(4.dp),
+                            color = SurfaceElevated,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Offline mode — showing cached data",
+                                    fontSize = 12.sp,
+                                    color = TextSecondary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Retry",
+                                    fontSize = 12.sp,
+                                    color = Accent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable { viewModel.loadArchives() }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                     if (showSearch) {
                         OutlinedTextField(
                             value = state.searchQuery,
@@ -525,6 +611,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                                         baseUrl = state.serverUrl,
                                         gridAspect = state.gridAspect,
                                         cacheManager = viewModel.mediaCacheManager,
+                                        isBlurMedia = state.isBlurMedia,
                                         isFavorite = viewModel::isFavorite,
                                         onItemClick = { index -> viewModel.openViewer(index) },
                                         onOpenVerticalReader = openVerticalReader
@@ -557,6 +644,41 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                         onUpdate = { viewModel.downloadAndInstallUpdate(context) },
                         onDismiss = viewModel::dismissUpdateBanner
                     )
+                    if (state.isOfflineMode) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(4.dp),
+                            color = SurfaceElevated,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Offline mode — showing cached data",
+                                    fontSize = 12.sp,
+                                    color = TextSecondary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Retry",
+                                    fontSize = 12.sp,
+                                    color = Accent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable { viewModel.loadArchives() }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
 
                     val sortedCreatorGroups = state.creatorGroups
 
@@ -607,6 +729,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             CreatorsListScreen(
                                 creators = filteredCreators,
+                                isBlurMedia = state.isBlurMedia,
                                 onSelectCreator = { selectedCreator = it }
                             )
                         }
@@ -660,6 +783,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                                 sortOption = albumSortOption,
                                 baseUrl = state.serverUrl,
                                 cacheManager = viewModel.mediaCacheManager,
+                                isBlurMedia = state.isBlurMedia,
                                 isFavorite = viewModel::isFavorite,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 onOpenAlbum = openVerticalReader
@@ -677,6 +801,8 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                 initialIndex = initialIndex,
                 baseUrl = state.serverUrl,
                 cacheManager = viewModel.mediaCacheManager,
+                isBlurMedia = state.isBlurMedia,
+                onToggleBlurMedia = viewModel::toggleBlurMedia,
                 isFavorite = viewModel::isFavorite,
                 onToggleFavorite = viewModel::toggleFavorite,
                 onRequestLocalDownload = viewModel::requestLocalDownload,
@@ -708,6 +834,8 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                 item = readerItem,
                 baseUrl = state.serverUrl,
                 cacheManager = viewModel.mediaCacheManager,
+                isBlurMedia = state.isBlurMedia,
+                onToggleBlurMedia = viewModel::toggleBlurMedia,
                 isFavorite = viewModel.isFavorite(readerItem.id),
                 onToggleFavorite = { viewModel.toggleFavorite(readerItem.id) },
                 downloadTasks = downloadTasks,
@@ -730,6 +858,20 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
             ServerProfilesScreen(
                 profiles = state.profiles,
                 activeProfile = state.activeProfile,
+                autoCacheFavorites = state.autoCacheFavorites,
+                cacheSizeMb = state.cacheSizeMb,
+                updateCacheSizeMb = state.updateCacheSizeMb,
+                updateState = state.updateState,
+                onToggleAutoCache = viewModel::toggleAutoCacheFavorites,
+                onClearCache = {
+                    viewModel.clearMediaCache()
+                    Toast.makeText(ctx, "Media cache cleared", Toast.LENGTH_SHORT).show()
+                },
+                onClearUpdateCache = {
+                    viewModel.clearUpdateCache()
+                    Toast.makeText(ctx, "Update cache cleared", Toast.LENGTH_SHORT).show()
+                },
+                onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
                 onSelectProfile = {
                     viewModel.switchProfile(it.id)
                     showSettingsDialog = false
@@ -754,18 +896,13 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
 
         if (showBrowseOptions) {
             BrowseOptionsSheet(
+                activeProfile = state.activeProfile,
                 selectedMediaFilter = state.selectedMediaFilter,
                 availablePlatforms = state.availablePlatforms,
                 selectedPlatform = state.selectedPlatform,
                 isLocalOnly = state.isLocalOnly,
                 sortOrder = state.sortOrder,
                 gridAspect = state.gridAspect,
-                autoCacheFavorites = state.autoCacheFavorites,
-                cacheSizeMb = state.cacheSizeMb,
-                updateState = state.updateState,
-                onToggleAutoCache = viewModel::toggleAutoCacheFavorites,
-                onClearCache = viewModel::clearMediaCache,
-                onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
                 onApply = { filter, platform, localOnly, order, aspect ->
                     viewModel.setMediaFilter(filter)
                     viewModel.setPlatform(platform)
@@ -773,7 +910,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                     viewModel.setSortOrder(order)
                     viewModel.setGridAspect(aspect)
                 },
-                onOpenServerProfiles = {
+                onOpenSettings = {
                     showBrowseOptions = false
                     showSettingsDialog = true
                 },
@@ -790,6 +927,8 @@ fun GalleryMediaTopBar(
     onToggleLocal: () -> Unit,
     isFavoritesOnly: Boolean,
     onToggleFavoritesOnly: () -> Unit,
+    isBlurMedia: Boolean = false,
+    onToggleBlurMedia: () -> Unit = {},
     sortOrder: SortOrder,
     onToggleSort: () -> Unit,
     onOpenSearch: () -> Unit,
@@ -842,45 +981,58 @@ fun GalleryMediaTopBar(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onOpenSearch, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Default.Search, contentDescription = "Search media", tint = TextPrimary, modifier = Modifier.size(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = onToggleBlurMedia,
+                modifier = Modifier
+                    .size(36.dp)
+                    .background(if (isBlurMedia) Color(0xFFF3E2E2) else Color.Transparent, RoundedCornerShape(8.dp))
+            ) {
+                Icon(
+                    imageVector = if (isBlurMedia) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                    contentDescription = if (isBlurMedia) "Unblur media" else "Blur media",
+                    tint = if (isBlurMedia) Accent else TextPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
-            IconButton(onClick = onOpenBrowseOptions, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Default.Tune, contentDescription = "Browse options", tint = TextPrimary, modifier = Modifier.size(20.dp))
+            IconButton(onClick = onOpenSearch, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.Search, contentDescription = "Search media", tint = TextPrimary, modifier = Modifier.size(19.dp))
             }
-            IconButton(onClick = onToggleSort, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onOpenBrowseOptions, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.Tune, contentDescription = "Browse options", tint = TextPrimary, modifier = Modifier.size(19.dp))
+            }
+            IconButton(onClick = onToggleSort, modifier = Modifier.size(36.dp)) {
                 Icon(
                     Icons.Default.SwapVert,
                     contentDescription = "Sort: ${sortOrder.label}",
                     tint = if (sortOrder == SortOrder.OLDEST) Accent else TextPrimary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
             IconButton(
                 onClick = onToggleFavoritesOnly,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(36.dp)
                     .background(if (isFavoritesOnly) Color(0xFFF3E2E2) else Color.Transparent, RoundedCornerShape(8.dp))
             ) {
                 Icon(
                     imageVector = if (isFavoritesOnly) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                     contentDescription = "Favorites",
                     tint = if (isFavoritesOnly) Accent else TextPrimary,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
             IconButton(
                 onClick = onToggleLocal,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(36.dp)
                     .background(if (isLocalOnly) Color(0xFFD8EADF) else Color.Transparent, RoundedCornerShape(8.dp))
             ) {
                 Icon(
                     Icons.Default.DownloadDone,
                     contentDescription = if (isLocalOnly) "Showing media saved to the server" else "Show media saved to the server",
                     tint = if (isLocalOnly) Color(0xFF275A3C) else TextPrimary,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -889,20 +1041,15 @@ fun GalleryMediaTopBar(
 
 @Composable
 fun BrowseOptionsSheet(
+    activeProfile: com.bookmedia.gallery.data.ServerProfile? = null,
     selectedMediaFilter: MediaFilter,
     availablePlatforms: List<String>,
     selectedPlatform: String?,
     isLocalOnly: Boolean,
     sortOrder: SortOrder,
     gridAspect: GridAspect,
-    autoCacheFavorites: Boolean,
-    cacheSizeMb: Float,
-    updateState: UpdateState,
-    onToggleAutoCache: () -> Unit,
-    onClearCache: () -> Unit,
-    onCheckForUpdates: () -> Unit,
     onApply: (MediaFilter, String?, Boolean, SortOrder, GridAspect) -> Unit,
-    onOpenServerProfiles: () -> Unit,
+    onOpenSettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var draftMediaFilter by remember(selectedMediaFilter) { mutableStateOf(selectedMediaFilter) }
@@ -925,7 +1072,7 @@ fun BrowseOptionsSheet(
                 .background(BackgroundLight, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
                 .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + navigationBarPadding)
                 .clickable(enabled = false) {},
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
                 modifier = Modifier
@@ -935,229 +1082,226 @@ fun BrowseOptionsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    "Browse options",
+                    "Browse",
                     fontSize = 20.sp,
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.SemiBold,
                     color = TextPrimary
                 )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Close options", tint = TextPrimary)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextPrimary)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Close options", tint = TextPrimary)
+                    }
                 }
             }
 
-            Row(modifier = Modifier.fillMaxWidth()) {
-                MediaFilter.entries.forEach { filter ->
-                    val selected = filter == draftMediaFilter
-                    Box(
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (activeProfile != null) {
+                    val isSignedIn = activeProfile.token.isNotBlank()
+                    val displayName = activeProfile.userName.ifBlank {
+                        activeProfile.userEmail.substringBefore("@")
+                    }.ifBlank { if (isSignedIn) "Passport Account" else "Guest" }
+                    val subtitle = if (isSignedIn) {
+                        activeProfile.userEmail.ifBlank { activeProfile.name }
+                    } else {
+                        "Sign in with Passport on ${activeProfile.name}"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SurfaceElevated,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .background(if (selected) Accent else Color.Transparent)
-                            .then(
-                                if (selected) Modifier else Modifier.background(SurfaceLight)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onOpenSettings() }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AccountAvatar(
+                                pictureUrl = activeProfile.userPicture,
+                                displayName = displayName,
+                                isSignedIn = isSignedIn,
+                                size = 36.dp
                             )
-                            .clickable { draftMediaFilter = filter },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            filter.label,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (selected) Color.White else TextPrimary
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = displayName,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = subtitle,
+                                    fontSize = 12.sp,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = if (isSignedIn) "Account" else "Sign in",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Accent
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                ) {
+                    MediaFilter.entries.forEach { filter ->
+                        val selected = filter == draftMediaFilter
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .background(if (selected) Accent else SurfaceLight)
+                                .clickable { draftMediaFilter = filter },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                filter.label,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (selected) Color.White else TextPrimary
+                            )
+                        }
+                    }
+                }
+
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        FilterChip(
+                            selected = draftPlatform == null,
+                            onClick = { draftPlatform = null },
+                            label = { Text("All Platforms") },
+                            colors = chipColors()
+                        )
+                    }
+                    items(availablePlatforms) { platform ->
+                        FilterChip(
+                            selected = draftPlatform.equals(platform, ignoreCase = true),
+                            onClick = { draftPlatform = platform },
+                            label = { Text(platform.uppercase()) },
+                            colors = chipColors()
                         )
                     }
                 }
-            }
 
-            Text("Platform", fontSize = 12.sp, color = TextSecondary)
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item {
-                    FilterChip(
-                        selected = draftPlatform == null,
-                        onClick = { draftPlatform = null },
-                        label = { Text("All") },
-                        colors = chipColors()
-                    )
-                }
-                items(availablePlatforms) { platform ->
-                    FilterChip(
-                        selected = draftPlatform.equals(platform, ignoreCase = true),
-                        onClick = { draftPlatform = platform },
-                        label = { Text(platform.uppercase()) },
-                        colors = chipColors()
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clickable { draftLocalOnly = !draftLocalOnly },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Only media saved to the server", fontSize = 13.sp, color = TextPrimary)
-                Box(
-                    modifier = Modifier
-                        .size(width = 44.dp, height = 24.dp)
-                        .background(if (draftLocalOnly) Color(0xFFD8EADF) else BorderSubtle, CircleShape)
-                        .padding(start = if (draftLocalOnly) 20.dp else 0.dp),
-                    contentAlignment = if (draftLocalOnly) Alignment.CenterEnd else Alignment.CenterStart
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SurfaceElevated,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .background(if (draftLocalOnly) Color(0xFF2F6B45) else SurfaceLight, CircleShape)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .background(SurfaceElevated)
-                    .clickable {
-                        draftSortOrder = if (draftSortOrder == SortOrder.NEWEST) SortOrder.OLDEST else SortOrder.NEWEST
-                    }
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Sort", fontSize = 12.sp, color = TextSecondary)
-                Text(draftSortOrder.label, fontSize = 13.sp, color = TextPrimary)
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(1.dp)
-            ) {
-                GridAspect.entries.forEach { aspect ->
-                    val selected = aspect == draftGridAspect
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .background(if (selected) Accent else SurfaceElevated)
-                            .clickable { draftGridAspect = aspect },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Grid ${aspect.label}",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (selected) Color.White else TextPrimary
-                        )
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .clickable { draftLocalOnly = !draftLocalOnly }
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Only media saved to the server", fontSize = 13.sp, color = TextPrimary)
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 44.dp, height = 24.dp)
+                                    .background(if (draftLocalOnly) Color(0xFFD8EADF) else BorderSubtle, CircleShape)
+                                    .padding(start = if (draftLocalOnly) 20.dp else 0.dp),
+                                contentAlignment = if (draftLocalOnly) Alignment.CenterEnd else Alignment.CenterStart
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .background(if (draftLocalOnly) Color(0xFF2F6B45) else SurfaceLight, CircleShape)
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .clickable {
+                                    draftSortOrder = if (draftSortOrder == SortOrder.NEWEST) SortOrder.OLDEST else SortOrder.NEWEST
+                                }
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Sort order", fontSize = 13.sp, color = TextPrimary)
+                            Text(draftSortOrder.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Accent)
+                        }
+                        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GridAspect.entries.forEach { aspect ->
+                                val selected = aspect == draftGridAspect
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (selected) Accent else SurfaceLight)
+                                        .clickable { draftGridAspect = aspect },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Grid ${aspect.label}",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (selected) Color.White else TextPrimary
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            Row(
+            TextButton(
+                onClick = {
+                    onApply(draftMediaFilter, draftPlatform, draftLocalOnly, draftSortOrder, draftGridAspect)
+                    onDismiss()
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(44.dp)
-                    .background(SurfaceElevated)
-                    .clickable { onToggleAutoCache() }
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Accent)
             ) {
-                Column {
-                    Text("Auto-cache favorites", fontSize = 13.sp, color = TextPrimary)
-                    Text("Save starred media to phone", fontSize = 10.sp, color = TextSecondary)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(width = 44.dp, height = 24.dp)
-                        .background(if (autoCacheFavorites) Color(0xFFD8EADF) else BorderSubtle, CircleShape)
-                        .padding(start = if (autoCacheFavorites) 20.dp else 0.dp),
-                    contentAlignment = if (autoCacheFavorites) Alignment.CenterEnd else Alignment.CenterStart
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .background(if (autoCacheFavorites) Color(0xFF2F6B45) else SurfaceLight, CircleShape)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp)
-                    .background(SurfaceElevated)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Offline Cache: ${"%.1f".format(cacheSizeMb)} MB",
-                    fontSize = 12.sp,
-                    color = TextSecondary
-                )
-                TextButton(onClick = onClearCache) {
-                    Text("Clear Cache", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp)
-                    .background(SurfaceElevated)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "archie v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                    fontSize = 12.sp,
-                    color = TextSecondary
-                )
-                TextButton(onClick = onCheckForUpdates) {
-                    Text(
-                        text = when (updateState) {
-                            is UpdateState.Checking -> "Checking..."
-                            is UpdateState.Available -> "Update Ready!"
-                            is UpdateState.UpToDate -> "Up to date"
-                            else -> "Check Update"
-                        },
-                        color = Accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TextButton(
-                    onClick = onOpenServerProfiles,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                ) {
-                    Text("Server profiles", color = Accent, fontSize = 13.sp)
-                }
-                TextButton(
-                    onClick = {
-                        onApply(draftMediaFilter, draftPlatform, draftLocalOnly, draftSortOrder, draftGridAspect)
-                        onDismiss()
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .background(Accent)
-                ) {
-                    Text("Apply", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
+                Text("Apply", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -1258,6 +1402,7 @@ fun MediaGrid(
     baseUrl: String,
     gridAspect: GridAspect,
     cacheManager: MediaCacheManager,
+    isBlurMedia: Boolean = false,
     isFavorite: (Long) -> Boolean,
     onItemClick: (Int) -> Unit,
     onOpenVerticalReader: (ArchiveItem) -> Unit = {}
@@ -1275,6 +1420,7 @@ fun MediaGrid(
                 baseUrl = baseUrl,
                 aspectRatio = gridAspect.ratio,
                 cacheManager = cacheManager,
+                isBlurMedia = isBlurMedia,
                 isFavorite = isFavorite(item.id),
                 onClick = { onItemClick(index) },
                 onOpenVerticalReader = onOpenVerticalReader
@@ -1289,6 +1435,7 @@ fun MediaGridThumbnail(
     baseUrl: String,
     aspectRatio: Float,
     cacheManager: MediaCacheManager,
+    isBlurMedia: Boolean = false,
     isFavorite: Boolean,
     onClick: () -> Unit,
     onOpenVerticalReader: (ArchiveItem) -> Unit = {}
@@ -1315,9 +1462,12 @@ fun MediaGridThumbnail(
                     .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .privacyBlur(isBlurMedia),
                 onError = { imageFailed = true }
             )
+            PrivacyBlurOverlay(isBlurMedia)
         }
 
         if (imageFailed) {
@@ -1472,6 +1622,8 @@ fun MediaViewerOverlay(
     initialIndex: Int,
     baseUrl: String,
     cacheManager: MediaCacheManager,
+    isBlurMedia: Boolean = false,
+    onToggleBlurMedia: () -> Unit = {},
     isFavorite: (Long) -> Boolean,
     onToggleFavorite: (Long) -> Unit,
     onRequestLocalDownload: (Long) -> Unit,
@@ -1537,31 +1689,34 @@ fun MediaViewerOverlay(
     ) {
         // Post-level HorizontalPager with smooth settle detection
         val isSettled = !postPagerState.isScrollInProgress
-        HorizontalPager(
-            state = postPagerState,
-            beyondViewportPageCount = 0,
-            key = { items[it].id },
-            modifier = Modifier.fillMaxSize()
-        ) { page ->
-            val post = items[page]
-            val isCurrentPost = postPagerState.currentPage == page
-            val canPlay = isCurrentPost && isSettled
+        Box(modifier = Modifier.fillMaxSize().privacyBlur(isBlurMedia)) {
+            HorizontalPager(
+                state = postPagerState,
+                beyondViewportPageCount = 0,
+                key = { items[it].id },
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val post = items[page]
+                val isCurrentPost = postPagerState.currentPage == page
+                val canPlay = isCurrentPost && isSettled
 
-            PostMediaViewer(
-                post = post,
-                baseUrl = baseUrl,
-                cacheManager = cacheManager,
-                isActivePost = canPlay,
-                authToken = authToken,
-                onActivePlayerChanged = { player ->
-                    if (canPlay) {
-                        activePlayer = player
-                    }
-                },
-                downloadTasks = downloadTasks,
-                onStartDownload = onStartMediaDownload,
-                onCancelDownload = onCancelMediaDownload
-            )
+                PostMediaViewer(
+                    post = post,
+                    baseUrl = baseUrl,
+                    cacheManager = cacheManager,
+                    isActivePost = canPlay,
+                    authToken = authToken,
+                    onActivePlayerChanged = { player ->
+                        if (canPlay) {
+                            activePlayer = player
+                        }
+                    },
+                    downloadTasks = downloadTasks,
+                    onStartDownload = onStartMediaDownload,
+                    onCancelDownload = onCancelMediaDownload
+                )
+            }
+            PrivacyBlurOverlay(isBlurMedia, showIcon = true)
         }
 
         // Always-visible subtle status indicator at top right (streaming vs server stored vs device cache vs downloading)
@@ -1657,6 +1812,16 @@ fun MediaViewerOverlay(
                     )
                     currentPost?.let { post ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onToggleBlurMedia,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isBlurMedia) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (isBlurMedia) "Unblur media" else "Blur media",
+                                    tint = if (isBlurMedia) Accent else Color.White
+                                )
+                            }
                             if (post.isCarousel) {
                                 IconButton(
                                     onClick = { onOpenVerticalReader(post) },
@@ -1866,13 +2031,13 @@ fun PostMediaViewer(
 
     if (mediaEntries.size <= 1) {
         val entry = mediaEntries.firstOrNull() ?: CarouselMediaEntry(1, "", false, "")
-        if (entry.isVideo) {
+        if (entry.isVideo || post.isVideo) {
             val taskKey = "${post.id}_${entry.index}"
             val task = downloadTasks[taskKey]
             val resolvedFilename = entry.filename.ifBlank { task?.filename ?: "" }
             val fallbackMediaUrl = if (resolvedFilename.isNotBlank()) "${baseUrl.trimEnd('/')}/media/${post.id}/$resolvedFilename" else ""
             VideoPlayerPage(
-                videoUrl = entry.url,
+                videoUrl = if (entry.isVideo) entry.url else "",
                 thumbnailUrl = entry.thumbnailUrl.ifBlank { post.resolveThumbnailUrl(baseUrl, cacheManager) },
                 previewUrl = if (entry.index == 1) post.resolvePreviewUrl(baseUrl) else "",
                 isActive = isActivePost,
@@ -2304,7 +2469,7 @@ fun VideoPlayerPage(
 
     val exoPlayer = remember(effectiveUrl, authToken) {
         val token = authToken.trim()
-        val dataSourceFactory = if (token.isNotBlank()) {
+        val httpFactory = if (token.isNotBlank()) {
             DefaultHttpDataSource.Factory()
                 .setDefaultRequestProperties(mapOf("Authorization" to "Bearer $token"))
                 .setAllowCrossProtocolRedirects(true)
@@ -2312,6 +2477,7 @@ fun VideoPlayerPage(
             DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
         }
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(dataSourceFactory)
         ExoPlayer.Builder(context)
@@ -2493,9 +2659,51 @@ fun formatDuration(ms: Long): String {
 }
 
 @Composable
+private fun AccountAvatar(
+    pictureUrl: String,
+    displayName: String,
+    isSignedIn: Boolean,
+    size: androidx.compose.ui.unit.Dp
+) {
+    val initial = displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "A"
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(if (isSignedIn) Accent.copy(alpha = 0.14f) else BorderSubtle.copy(alpha = 0.7f)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isSignedIn && pictureUrl.isNotBlank()) {
+            AsyncImage(
+                model = pictureUrl,
+                contentDescription = displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = if (isSignedIn) initial else "?",
+                fontSize = (size.value * 0.42f).sp,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isSignedIn) Accent else TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
 fun ServerProfilesScreen(
     profiles: List<com.bookmedia.gallery.data.ServerProfile>,
     activeProfile: com.bookmedia.gallery.data.ServerProfile?,
+    autoCacheFavorites: Boolean = true,
+    cacheSizeMb: Float = 0f,
+    updateCacheSizeMb: Float = 0f,
+    updateState: UpdateState = UpdateState.Idle,
+    onToggleAutoCache: () -> Unit = {},
+    onClearCache: () -> Unit = {},
+    onClearUpdateCache: () -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
     onSelectProfile: (com.bookmedia.gallery.data.ServerProfile) -> Unit,
     onAddOrUpdateProfile: (name: String, url: String, token: String, id: String?) -> Unit,
     onDeleteProfile: (com.bookmedia.gallery.data.ServerProfile) -> Unit,
@@ -2512,33 +2720,27 @@ fun ServerProfilesScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(68.dp)
-                    .padding(start = 12.dp, end = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .height(60.dp)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onDismiss, modifier = Modifier.height(44.dp)) {
-                        Text("Back", color = Accent, fontSize = 12.sp)
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Server profiles",
-                        fontSize = 22.sp,
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary
+                IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = TextPrimary
                     )
                 }
-                TextButton(
-                    onClick = { isAdding = !isAdding },
-                    modifier = Modifier
-                        .height(44.dp)
-                        .background(Accent)
-                ) {
-                    Text(if (isAdding) "Cancel" else "Add", color = Color.White, fontSize = 13.sp)
-                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Account & Settings",
+                    fontSize = 22.sp,
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary
+                )
             }
+            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
 
             androidx.compose.foundation.lazy.LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -2547,17 +2749,235 @@ fun ServerProfilesScreen(
             ) {
                 item {
                     Text(
-                        "Switch between local, private-network, or public Archie hosts.",
-                        fontSize = 14.sp,
-                        color = TextSecondary
+                        "ACCOUNT",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextSecondary,
+                        letterSpacing = 0.8.sp
                     )
+                }
+
+                item {
+                    val isSignedIn = activeProfile != null && activeProfile.token.isNotBlank()
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SurfaceElevated,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isSignedIn && activeProfile != null) {
+                            val displayName = activeProfile.userName.ifBlank {
+                                activeProfile.userEmail.substringBefore("@")
+                            }.ifBlank { "Passport Account" }
+                            val roleLabel = when (activeProfile.userRole.lowercase()) {
+                                "admin" -> "Admin"
+                                "user" -> "Member"
+                                else -> activeProfile.userRole.replaceFirstChar { it.uppercase() }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    AccountAvatar(
+                                        pictureUrl = activeProfile.userPicture,
+                                        displayName = displayName,
+                                        isSignedIn = true,
+                                        size = 52.dp
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = displayName,
+                                                fontSize = 17.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (roleLabel.isNotBlank()) {
+                                                Surface(
+                                                    color = Accent.copy(alpha = 0.12f),
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = roleLabel,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = Accent,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (activeProfile.userEmail.isNotBlank()) {
+                                            Text(
+                                                text = activeProfile.userEmail,
+                                                fontSize = 13.sp,
+                                                color = TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = "Connected to ${activeProfile.name}",
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF2F6B45),
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = BackgroundLight,
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onSignInWithPassport(activeProfile) }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "Refresh session",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = TextPrimary
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color(0xFFFDF2F2),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFEBC8C8)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onSignOut() }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "Sign out",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF9E2A2B)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    AccountAvatar(
+                                        pictureUrl = "",
+                                        displayName = "Archie",
+                                        isSignedIn = false,
+                                        size = 46.dp
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "Sign in to Archie",
+                                            fontSize = 18.sp,
+                                            fontFamily = FontFamily.Serif,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = TextPrimary
+                                        )
+                                        Text(
+                                            text = "Connect your Passport account on ${activeProfile?.name ?: "this host"} to archive shared links and access your library.",
+                                            fontSize = 12.sp,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                }
+                                if (activeProfile != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Accent,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(44.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onSignInWithPassport(activeProfile) }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "Continue with Passport",
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "SERVER HOSTS",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextSecondary,
+                            letterSpacing = 0.8.sp
+                        )
+                        Text(
+                            text = if (isAdding) "Cancel" else "+ Add host",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { isAdding = !isAdding }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
 
                 items(profiles, key = { it.id }) { profile ->
                     val isActive = profile.id == activeProfile?.id
                     Surface(
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable { onSelectProfile(profile) },
                         color = if (isActive) SurfaceElevated else BackgroundLight,
                         border = androidx.compose.foundation.BorderStroke(
@@ -2568,44 +2988,30 @@ fun ServerProfilesScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(profile.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
-                                        if (profile.token.isNotBlank()) {
-                                            val accountLabel = profile.userEmail.ifBlank { profile.userName }.ifBlank { "Signed in" }
-                                            Surface(
-                                                color = Accent.copy(alpha = 0.12f),
-                                                shape = RoundedCornerShape(4.dp)
-                                            ) {
-                                                Text(
-                                                    accountLabel,
-                                                    fontSize = 10.sp,
-                                                    color = Accent,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
+                                    Text(profile.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                                    if (isActive) {
+                                        Surface(
+                                            color = Color(0xFFD8EADF),
+                                            shape = RoundedCornerShape(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "Active",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF2F6B45),
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
                                         }
                                     }
-                                    Text(
-                                        if (isActive) "Active" else "Use profile",
-                                        fontSize = 12.sp,
-                                        color = if (isActive) Color(0xFF2F6B45) else Accent
-                                    )
                                 }
                                 Text(
                                     profile.url,
@@ -2614,36 +3020,15 @@ fun ServerProfilesScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (isActive) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (profile.token.isBlank()) {
-                                            TextButton(
-                                                onClick = { onSignInWithPassport(profile) },
-                                                modifier = Modifier
-                                                    .height(36.dp)
-                                                    .background(Accent, RoundedCornerShape(6.dp))
-                                            ) {
-                                                Text("Sign in with Passport", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                            }
-                                        } else {
-                                            TextButton(
-                                                onClick = onSignOut,
-                                                modifier = Modifier
-                                                    .height(36.dp)
-                                                    .background(BorderSubtle, RoundedCornerShape(6.dp))
-                                            ) {
-                                                Text("Sign out", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                            }
+                            }
+                            if (!isActive) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Switch", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Accent)
+                                    if (profiles.size > 1) {
+                                        IconButton(onClick = { onDeleteProfile(profile) }, modifier = Modifier.size(36.dp)) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete ${profile.name}", tint = TextSecondary, modifier = Modifier.size(18.dp))
                                         }
                                     }
-                                }
-                            }
-                            if (profiles.size > 1 && !isActive) {
-                                IconButton(onClick = { onDeleteProfile(profile) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete ${profile.name}", tint = TextSecondary)
                                 }
                             }
                         }
@@ -2652,20 +3037,25 @@ fun ServerProfilesScreen(
 
                 if (isAdding) {
                     item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(SurfaceElevated)
-                                .padding(horizontal = 16.dp, vertical = 18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SurfaceElevated,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                "New profile",
-                                fontSize = 18.sp,
-                                fontFamily = FontFamily.Serif,
-                                fontWeight = FontWeight.SemiBold,
-                                color = TextPrimary
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    "New server host",
+                                    fontSize = 17.sp,
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary
+                                )
                             OutlinedTextField(
                                 value = profileName,
                                 onValueChange = { profileName = it },
@@ -2708,10 +3098,145 @@ fun ServerProfilesScreen(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp)
-                                    .background(Accent)
+                                    .height(44.dp)
+                                    .background(Accent, RoundedCornerShape(8.dp))
                             ) {
-                                Text("Save profile", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Save host", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        }
+                    }
+                }
+
+                item {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        "OFFLINE & CACHE",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextSecondary,
+                        letterSpacing = 0.8.sp
+                    )
+                }
+
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SurfaceElevated,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                                    .clickable { onToggleAutoCache() }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text("Auto-cache favorites", fontSize = 14.sp, color = TextPrimary)
+                                    Text("Save starred media to phone", fontSize = 11.sp, color = TextSecondary)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 44.dp, height = 24.dp)
+                                        .background(if (autoCacheFavorites) Color(0xFFD8EADF) else BorderSubtle, CircleShape)
+                                        .padding(start = if (autoCacheFavorites) 20.dp else 0.dp),
+                                    contentAlignment = if (autoCacheFavorites) Alignment.CenterEnd else Alignment.CenterStart
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .background(if (autoCacheFavorites) Color(0xFF2F6B45) else SurfaceLight, CircleShape)
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Media Cache: ${"%.1f".format(cacheSizeMb)} MB",
+                                    fontSize = 14.sp,
+                                    color = TextPrimary
+                                )
+                                TextButton(onClick = onClearCache) {
+                                    Text("Clear", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        "APP",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextSecondary,
+                        letterSpacing = 0.8.sp
+                    )
+                }
+
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SurfaceElevated,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "archie v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                    fontSize = 14.sp,
+                                    color = TextSecondary
+                                )
+                                TextButton(onClick = onCheckForUpdates) {
+                                    Text(
+                                        text = when (updateState) {
+                                            is UpdateState.Checking -> "Checking..."
+                                            is UpdateState.Available -> "Update Ready!"
+                                            is UpdateState.UpToDate -> "Up to date"
+                                            else -> "Check Update"
+                                        },
+                                        color = Accent,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Update APKs: ${"%.1f".format(updateCacheSizeMb)} MB",
+                                    fontSize = 14.sp,
+                                    color = TextPrimary
+                                )
+                                TextButton(onClick = onClearUpdateCache) {
+                                    Text("Clear", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
@@ -2933,6 +3458,8 @@ fun VerticalAlbumReaderScreen(
     item: ArchiveItem,
     baseUrl: String,
     cacheManager: MediaCacheManager,
+    isBlurMedia: Boolean = false,
+    onToggleBlurMedia: () -> Unit = {},
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
     downloadTasks: Map<String, DownloadTaskInfo> = emptyMap(),
@@ -2982,15 +3509,16 @@ fun VerticalAlbumReaderScreen(
             }
 
             // Continuous full-bleed vertical media stream
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    top = systemBarsPadding.calculateTopPadding() + 52.dp,
-                    bottom = systemBarsPadding.calculateBottomPadding() + 16.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(0.dp)
-            ) {
+            Box(modifier = Modifier.fillMaxSize().privacyBlur(isBlurMedia)) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        top = systemBarsPadding.calculateTopPadding() + 52.dp,
+                        bottom = systemBarsPadding.calculateBottomPadding() + 16.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
+                ) {
                 lazyListItemsIndexed(
                     items = mediaList,
                     key = { _, entry -> "${item.id}_${entry.index}_${entry.filename}" }
@@ -3103,6 +3631,8 @@ fun VerticalAlbumReaderScreen(
                     }
                 }
             }
+                PrivacyBlurOverlay(isBlurMedia, showIcon = true)
+            }
         }
 
         // Minimalist Top Bar: Back Button, Album Title, and Favorite Button
@@ -3135,6 +3665,16 @@ fun VerticalAlbumReaderScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            IconButton(
+                onClick = onToggleBlurMedia,
+                modifier = Modifier.size(44.dp)
+            ) {
+                Icon(
+                    imageVector = if (isBlurMedia) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                    contentDescription = if (isBlurMedia) "Unblur media" else "Blur media",
+                    tint = if (isBlurMedia) Accent else Color.White
+                )
+            }
             IconButton(
                 onClick = onDownloadToDevice,
                 enabled = !isDownloadingToDevice,
@@ -3397,6 +3937,7 @@ fun CreatorAlbumsTopBar(
 @Composable
 fun CreatorsListScreen(
     creators: List<CreatorGroup>,
+    isBlurMedia: Boolean = false,
     onSelectCreator: (String) -> Unit
 ) {
     if (creators.isEmpty()) {
@@ -3423,6 +3964,7 @@ fun CreatorsListScreen(
             items(creators, key = { it.name }) { creator ->
                 CreatorCard(
                     creator = creator,
+                    isBlurMedia = isBlurMedia,
                     onClick = { onSelectCreator(creator.name) }
                 )
             }
@@ -3433,6 +3975,7 @@ fun CreatorsListScreen(
 @Composable
 fun CreatorCard(
     creator: CreatorGroup,
+    isBlurMedia: Boolean = false,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
@@ -3469,8 +4012,9 @@ fun CreatorCard(
                             .build(),
                         contentDescription = creator.name,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().privacyBlur(isBlurMedia)
                     )
+                    PrivacyBlurOverlay(isBlurMedia)
                 }
             }
 
@@ -3509,6 +4053,7 @@ fun CreatorAlbumsScreen(
     sortOption: AlbumSortOption,
     baseUrl: String,
     cacheManager: MediaCacheManager,
+    isBlurMedia: Boolean = false,
     isFavorite: (Long) -> Boolean,
     onToggleFavorite: (Long) -> Unit,
     onOpenAlbum: (ArchiveItem) -> Unit
@@ -3552,6 +4097,7 @@ fun CreatorAlbumsScreen(
                     album = album,
                     baseUrl = baseUrl,
                     cacheManager = cacheManager,
+                    isBlurMedia = isBlurMedia,
                     isFavorite = isFavorite(album.id),
                     onToggleFavorite = { onToggleFavorite(album.id) },
                     onClick = { onOpenAlbum(album) }
@@ -3566,6 +4112,7 @@ fun CreatorAlbumItemCard(
     album: ArchiveItem,
     baseUrl: String,
     cacheManager: MediaCacheManager,
+    isBlurMedia: Boolean = false,
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
     onClick: () -> Unit
@@ -3606,8 +4153,9 @@ fun CreatorAlbumItemCard(
                             .build(),
                         contentDescription = album.text,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().privacyBlur(isBlurMedia)
                     )
+                    PrivacyBlurOverlay(isBlurMedia)
                 }
 
                 // Favorite heart button on top-start

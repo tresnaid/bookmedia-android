@@ -1,6 +1,7 @@
 package com.bookmedia.gallery
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -8,10 +9,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.material3.MaterialTheme
+import androidx.lifecycle.lifecycleScope
 import com.bookmedia.gallery.ui.GalleryColorScheme
 import com.bookmedia.gallery.ui.GalleryScreen
 import com.bookmedia.gallery.ui.GalleryTypography
 import com.bookmedia.gallery.ui.GalleryViewModel
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -22,6 +25,14 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         handleIntent(intent)
+
+        lifecycleScope.launch {
+            viewModel.reauthUrl.collect { loginUrl ->
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(loginUrl)))
+                }
+            }
+        }
 
         setContent {
             MaterialTheme(
@@ -47,11 +58,12 @@ class MainActivity : ComponentActivity() {
             val token = uri.getQueryParameter("token").orEmpty()
             val email = uri.getQueryParameter("email").orEmpty()
             val name = uri.getQueryParameter("name").orEmpty()
+            val picture = uri.getQueryParameter("picture").orEmpty()
             val role = uri.getQueryParameter("role").orEmpty()
             val error = uri.getQueryParameter("error").orEmpty()
             intent.data = null
             intent.action = null
-            viewModel.handleOAuthCallback(token, email, name, role, error) { message ->
+            viewModel.handleOAuthCallback(token, email, name, role, error, picture) { message ->
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             }
             return

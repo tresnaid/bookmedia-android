@@ -24,6 +24,24 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
+class UnauthorizedException(message: String) : IllegalStateException(message)
+
+@Serializable
+data class AuthUserInfo(
+    val sub: String = "",
+    val email: String = "",
+    val name: String = "",
+    val picture: String = "",
+    val role: String = ""
+)
+
+@Serializable
+data class AuthStatusResponse(
+    val authenticated: Boolean = false,
+    val role: String = "",
+    val user: AuthUserInfo? = null
+)
+
 @Serializable
 data class DownloadTaskInfo(
     val key: String = "",
@@ -166,6 +184,9 @@ class BookmediaRepository(
                 .build()
             baseOkHttp.newCall(request).execute().use { response ->
                 val respText = response.body?.string() ?: "OK"
+                if (response.code == 401) {
+                    throw UnauthorizedException(respText)
+                }
                 if (!response.isSuccessful) {
                     throw IllegalStateException(respText)
                 }
@@ -202,11 +223,14 @@ class BookmediaRepository(
         }
     }
 
-    suspend fun checkAuthStatus(): Result<Boolean> = withContext(Dispatchers.IO) {
+    suspend fun fetchAuthStatus(): Result<AuthStatusResponse> = withContext(Dispatchers.IO) {
         runCatching {
-            val response: String = client.get("$baseUrl/api/auth/status").body()
-            response.contains("\"authenticated\":true") || response.contains("\"authenticated\": true")
+            client.get("$baseUrl/api/auth/status").body()
         }
+    }
+
+    suspend fun checkAuthStatus(): Result<Boolean> = withContext(Dispatchers.IO) {
+        fetchAuthStatus().map { it.authenticated }
     }
 
     suspend fun downloadApk(

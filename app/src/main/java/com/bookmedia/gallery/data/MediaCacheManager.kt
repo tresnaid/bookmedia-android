@@ -6,9 +6,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import coil.imageLoader
 import com.bookmedia.gallery.model.ArchiveItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -369,6 +372,26 @@ class MediaCacheManager(
         getCacheSizeBytes()
     }
 
+    suspend fun getUpdateCacheSizeBytesAsync(): Long = withContext(Dispatchers.IO) {
+        getUpdateCacheSizeBytes()
+    }
+
+    fun getUpdateCacheSizeBytes(): Long {
+        val updatesDir = File(context.cacheDir, "updates")
+        if (!updatesDir.exists()) return 0L
+        return updatesDir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
+    }
+
+    fun clearUpdateCache(keepFileName: String? = null) {
+        val updatesDir = File(context.cacheDir, "updates")
+        if (!updatesDir.exists()) return
+        updatesDir.listFiles()?.forEach { file ->
+            if (keepFileName == null || file.name != keepFileName) {
+                file.deleteRecursively()
+            }
+        }
+    }
+
     fun removeCachedItem(itemId: Long) {
         cachedItemIds.remove(itemId)
         cachedThumbnails.remove(itemId)
@@ -378,9 +401,62 @@ class MediaCacheManager(
         }
     }
 
+    private val indexJson = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+        isLenient = true
+    }
+
+    private fun archiveIndexFile(profileId: String): File {
+        val safeId = profileId.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
+        return File(context.filesDir, "archive_index_$safeId.json")
+    }
+
+    suspend fun saveArchiveIndex(profileId: String, items: List<ArchiveItem>) = withContext(Dispatchers.IO) {
+        runCatching {
+            val target = archiveIndexFile(profileId)
+            val tmp = File(context.filesDir, "${target.name}.tmp")
+            tmp.writeText(indexJson.encodeToString(items))
+            if (target.exists()) target.delete()
+            tmp.renameTo(target)
+        }
+    }
+
+    suspend fun loadArchiveIndex(profileId: String): List<ArchiveItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val target = archiveIndexFile(profileId)
+            if (!target.exists() || target.length() == 0L) return@runCatching emptyList()
+            indexJson.decodeFromString<List<ArchiveItem>>(target.readText())
+        }.getOrDefault(emptyList())
+    }
+
+    fun clearArchiveIndex(profileId: String? = null) {
+        if (profileId != null) {
+            archiveIndexFile(profileId).delete()
+        } else {
+            context.filesDir.listFiles { _, name ->
+                name.startsWith("archive_index_") && name.endsWith(".json")
+            }?.forEach { it.delete() }
+        }
+    }
+
     fun getCacheSizeBytes(): Long {
-        if (!cacheBaseDir.exists()) return 0L
-        return cacheBaseDir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
+        var total = 0L
+        if (cacheBaseDir.exists()) {
+            total += cacheBaseDir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
+        }
+        val imageCacheDir = File(context.cacheDir, "image_cache")
+        if (imageCacheDir.exists()) {
+            total += imageCacheDir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
+        }
+        val httpCacheDir = File(context.cacheDir, "http_cache")
+        if (httpCacheDir.exists()) {
+            total += httpCacheDir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
+        }
+        context.filesDir.listFiles { _, name ->
+            name.startsWith("archive_index_") && name.endsWith(".json")
+        }?.forEach { total += it.length() }
+        return total
     }
 
     fun clearCache() {
@@ -389,6 +465,19 @@ class MediaCacheManager(
         if (cacheBaseDir.exists()) {
             cacheBaseDir.deleteRecursively()
             cacheBaseDir.mkdirs()
+        }
+        clearArchiveIndex(null)
+        runCatching {
+            context.imageLoader.memoryCache?.clear()
+            context.imageLoader.diskCache?.clear()
+        }
+        val imageCacheDir = File(context.cacheDir, "image_cache")
+        if (imageCacheDir.exists()) {
+            imageCacheDir.deleteRecursively()
+        }
+        val httpCacheDir = File(context.cacheDir, "http_cache")
+        if (httpCacheDir.exists()) {
+            httpCacheDir.deleteRecursively()
         }
     }
 }

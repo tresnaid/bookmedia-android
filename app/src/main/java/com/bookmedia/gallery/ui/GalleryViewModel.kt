@@ -14,6 +14,7 @@ import com.bookmedia.gallery.data.DownloadTaskInfo
 import com.bookmedia.gallery.data.MediaCacheManager
 import com.bookmedia.gallery.data.ProfilePreferences
 import com.bookmedia.gallery.data.ServerProfile
+import com.bookmedia.gallery.data.UnauthorizedException
 import com.bookmedia.gallery.model.AppVersionInfo
 import com.bookmedia.gallery.model.ArchiveItem
 import com.bookmedia.gallery.model.CreatorGroup
@@ -23,9 +24,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -67,6 +70,7 @@ data class GalleryUiState(
     val selectedPlatform: String? = null,
     val searchQuery: String = "",
     val isLoading: Boolean = false,
+    val isOfflineMode: Boolean = false,
     val errorMessage: String? = null,
     val activeViewerIndex: Int? = null,
     val serverUrl: String = "http://192.168.18.11:8080",
@@ -74,7 +78,9 @@ data class GalleryUiState(
     val activeProfile: ServerProfile? = null,
     val favoriteIds: Set<Long> = emptySet(),
     val autoCacheFavorites: Boolean = true,
+    val isBlurMedia: Boolean = false,
     val cacheSizeMb: Float = 0f,
+    val updateCacheSizeMb: Float = 0f,
     val updateState: UpdateState = UpdateState.Idle,
     val creatorGroups: List<CreatorGroup> = emptyList(),
     val creatorSortOption: CreatorSortOption = CreatorSortOption.ALBUMS_DESC
@@ -104,6 +110,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _selectedPlatform = MutableStateFlow<String?>(null)
     private val _searchQuery = MutableStateFlow("")
     private val _isLoading = MutableStateFlow(false)
+    private val _isOfflineMode = MutableStateFlow(false)
     private val _errorMessage = MutableStateFlow<String?>(null)
     private val _activeViewerIndex = MutableStateFlow<Int?>(null)
 
@@ -114,11 +121,18 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private val _favoriteIds = MutableStateFlow(profilePrefs.getFavoriteIds())
     private val _autoCacheFavorites = MutableStateFlow(profilePrefs.getAutoCacheFavorites())
+    private val _isBlurMedia = MutableStateFlow(profilePrefs.getBlurMedia())
     private val _cacheSizeMb = MutableStateFlow(0f)
+    private val _updateCacheSizeMb = MutableStateFlow(0f)
     private val _updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
     private val _creatorSortOption = MutableStateFlow(CreatorSortOption.ALBUMS_DESC)
     private val detailRequests = mutableSetOf<Long>()
     private val loadedDetailIds = mutableSetOf<Long>()
+
+    private var pendingSharedSubmitPayload: String? = null
+    private var pendingSharedSubmitCount: Int = 1
+    private val _reauthUrl = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val reauthUrl = _reauthUrl.asSharedFlow()
 
     private val debouncedSearchQueryFlow = _searchQuery
         .debounce { query -> if (query.isBlank()) 0L else 120L }
@@ -244,9 +258,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private val loadingFlow = combine(
         _isLoading,
-        _isFilterTransitioning
-    ) { loading, transitioning ->
-        loading || transitioning
+        _isFilterTransitioning,
+        _isOfflineMode,
+        _updateCacheSizeMb,
+        _isBlurMedia
+    ) { loading, transitioning, offline, updateCacheMb, blurMedia ->
+        LoadingAndMeta(loading || transitioning, offline, updateCacheMb, blurMedia)
     }
 
     private val appStateFlow = combine(
@@ -255,8 +272,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _activeViewerIndex,
         _activeProfile,
         _profiles
-    ) { loading, error, viewerIdx, activeProf, profileList ->
-        StateBundle(loading, error, viewerIdx, activeProf, profileList)
+    ) { loadingMeta, error, viewerIdx, activeProf, profileList ->
+        StateBundle(
+            loading = loadingMeta.loading,
+            isOfflineMode = loadingMeta.isOfflineMode,
+            updateCacheSizeMb = loadingMeta.updateCacheSizeMb,
+            isBlurMedia = loadingMeta.isBlurMedia,
+            error = error,
+            viewerIdx = viewerIdx,
+            activeProf = activeProf,
+            profileList = profileList
+        )
     }
 
     val uiState: StateFlow<GalleryUiState> = combine(
@@ -276,6 +302,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             selectedPlatform = computed.selectedPlatform,
             searchQuery = computed.searchQuery,
             isLoading = stateBundle.loading,
+            isOfflineMode = stateBundle.isOfflineMode,
             errorMessage = stateBundle.error,
             activeViewerIndex = stateBundle.viewerIdx,
             serverUrl = stateBundle.activeProf.url,
@@ -283,7 +310,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             activeProfile = stateBundle.activeProf,
             favoriteIds = displayPrefs.favoriteIds,
             autoCacheFavorites = displayPrefs.autoCache,
+            isBlurMedia = stateBundle.isBlurMedia,
             cacheSizeMb = displayPrefs.cacheSizeMb,
+            updateCacheSizeMb = stateBundle.updateCacheSizeMb,
             updateState = displayPrefs.updateState,
             creatorGroups = creatorBundle.groups,
             creatorSortOption = creatorBundle.sortOption
@@ -297,16 +326,23 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             profiles = profilePrefs.getProfiles(),
             activeProfile = profilePrefs.getActiveProfile(),
             favoriteIds = profilePrefs.getFavoriteIds(),
-            autoCacheFavorites = profilePrefs.getAutoCacheFavorites()
+            autoCacheFavorites = profilePrefs.getAutoCacheFavorites(),
+            isBlurMedia = profilePrefs.getBlurMedia()
         )
     )
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
             mediaCacheManager.initializeCacheIndex()
+            val cached = mediaCacheManager.loadArchiveIndex(initialProfile.id)
+            if (cached.isNotEmpty() && _rawItems.value.isEmpty()) {
+                _rawItems.value = cached
+            }
             _cacheSizeMb.value = mediaCacheManager.getCacheSizeBytesAsync() / (1024f * 1024f)
+            _updateCacheSizeMb.value = mediaCacheManager.getUpdateCacheSizeBytesAsync() / (1024f * 1024f)
         }
         loadArchives()
+        verifyActiveSession()
         checkForUpdates(silent = true)
     }
 
@@ -471,16 +507,32 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isLoading.value = true
             _errorMessage.value = null
+            val profileId = _activeProfile.value.id
             launch { pollDownloadStatus() }
             repository.fetchArchives()
                 .onSuccess { list ->
-                    _rawItems.value = mergePreservingDetails(list.sortedByDescending { it.id })
+                    val merged = mergePreservingDetails(list.sortedByDescending { it.id })
+                    _rawItems.value = merged
+                    _isOfflineMode.value = false
                     _isLoading.value = false
+                    mediaCacheManager.saveArchiveIndex(profileId, merged)
                     refreshCacheSize()
                     checkAndStartPolling()
                 }
                 .onFailure { error ->
-                    _errorMessage.value = error.localizedMessage ?: "Failed to connect to archie server"
+                    val cached = if (_rawItems.value.isNotEmpty()) {
+                        _rawItems.value
+                    } else {
+                        mediaCacheManager.loadArchiveIndex(profileId)
+                    }
+                    if (cached.isNotEmpty()) {
+                        _rawItems.value = cached
+                        _isOfflineMode.value = true
+                        _errorMessage.value = null
+                    } else {
+                        _isOfflineMode.value = false
+                        _errorMessage.value = error.localizedMessage ?: "Failed to connect to archie server"
+                    }
                     _isLoading.value = false
                 }
         }
@@ -529,15 +581,29 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _autoCacheFavorites.value = next
     }
 
+    fun toggleBlurMedia() {
+        val next = !_isBlurMedia.value
+        profilePrefs.setBlurMedia(next)
+        _isBlurMedia.value = next
+    }
+
     fun refreshCacheSize() {
         viewModelScope.launch {
             _cacheSizeMb.value = mediaCacheManager.getCacheSizeBytesAsync() / (1024f * 1024f)
+            _updateCacheSizeMb.value = mediaCacheManager.getUpdateCacheSizeBytesAsync() / (1024f * 1024f)
         }
     }
 
     fun clearMediaCache() {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             mediaCacheManager.clearCache()
+            refreshCacheSize()
+        }
+    }
+
+    fun clearUpdateCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            mediaCacheManager.clearUpdateCache()
             refreshCacheSize()
         }
     }
@@ -575,14 +641,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 val versionInfo = current.version
                 viewModelScope.launch {
                     _updateState.value = UpdateState.Downloading(0f)
+                    mediaCacheManager.clearUpdateCache()
                     val updatesDir = File(context.cacheDir, "updates").apply { if (!exists()) mkdirs() }
                     val apkFile = File(updatesDir, "archie-v${versionInfo.versionName}.apk")
                     repository.downloadApk(versionInfo.apkUrl, apkFile) { progress ->
                         _updateState.value = UpdateState.Downloading(progress)
                     }.onSuccess { file ->
+                        refreshCacheSize()
                         _updateState.value = UpdateState.ReadyToInstall(file)
                         installApk(context, file)
                     }.onFailure { error ->
+                        refreshCacheSize()
                         _updateState.value = UpdateState.Error(error.localizedMessage ?: "Failed to download update")
                     }
                 }
@@ -632,10 +701,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val found = _profiles.value.firstOrNull { it.id == profileId } ?: return
         profilePrefs.setActiveProfileId(found.id)
         _activeProfile.value = found
+        _isOfflineMode.value = false
         repository.updateBaseUrl(found.url)
         repository.updateAuthToken(found.token)
-        loadArchives()
-        checkForUpdates(silent = true)
+        viewModelScope.launch {
+            _rawItems.value = mediaCacheManager.loadArchiveIndex(found.id)
+            loadArchives()
+            checkForUpdates(silent = true)
+        }
     }
 
     fun addOrUpdateProfile(name: String, url: String, token: String = "", profileId: String? = null) {
@@ -688,14 +761,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         name: String,
         role: String,
         error: String,
+        picture: String = "",
         onResult: (String) -> Unit
     ) {
         if (error.isNotBlank()) {
+            pendingSharedSubmitPayload = null
             onResult("Sign in failed: $error")
             return
         }
         val cleanToken = token.trim()
         if (cleanToken.isBlank()) {
+            pendingSharedSubmitPayload = null
             onResult("Sign in failed: missing session token")
             return
         }
@@ -704,6 +780,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             token = cleanToken,
             userEmail = email.trim(),
             userName = name.trim(),
+            userPicture = picture.trim(),
             userRole = role.trim()
         )
         val currentList = _profiles.value.map {
@@ -716,11 +793,19 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         loadArchives()
         val label = name.ifBlank { email }.ifBlank { "Passport" }
         onResult("Signed in as $label")
+        val pendingPayload = pendingSharedSubmitPayload
+        if (!pendingPayload.isNullOrBlank()) {
+            val pendingCount = pendingSharedSubmitCount
+            pendingSharedSubmitPayload = null
+            pendingSharedSubmitCount = 1
+            submitPayload(pendingPayload, pendingCount, onResult)
+        }
     }
 
-    fun signOutActiveProfile() {
+    private fun clearExpiredSession() {
         val active = _activeProfile.value
-        val cleared = active.copy(token = "", userEmail = "", userName = "", userRole = "")
+        if (active.token.isBlank()) return
+        val cleared = active.copy(token = "")
         val currentList = _profiles.value.map {
             if (it.id == active.id) cleared else it
         }
@@ -728,6 +813,53 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _profiles.value = currentList
         _activeProfile.value = cleared
         repository.updateAuthToken("")
+    }
+
+    fun verifyActiveSession() {
+        if (_activeProfile.value.token.isBlank()) return
+        viewModelScope.launch {
+            repository.fetchAuthStatus()
+                .onSuccess { status ->
+                    if (!status.authenticated) {
+                        clearExpiredSession()
+                    } else if (status.user != null) {
+                        val active = _activeProfile.value
+                        val u = status.user
+                        val updated = active.copy(
+                            userEmail = u.email.ifBlank { active.userEmail }.trim(),
+                            userName = u.name.ifBlank { active.userName }.trim(),
+                            userPicture = u.picture.ifBlank { active.userPicture }.trim(),
+                            userRole = u.role.ifBlank { status.role.ifBlank { active.userRole } }.trim()
+                        )
+                        if (updated != active) {
+                            val currentList = _profiles.value.map {
+                                if (it.id == active.id) updated else it
+                            }
+                            profilePrefs.saveProfiles(currentList)
+                            _profiles.value = currentList
+                            _activeProfile.value = updated
+                        }
+                    }
+                }
+        }
+    }
+
+    fun signOutActiveProfile() {
+        val active = _activeProfile.value
+        val cleared = active.copy(token = "", userEmail = "", userName = "", userPicture = "", userRole = "")
+        val currentList = _profiles.value.map {
+            if (it.id == active.id) cleared else it
+        }
+        profilePrefs.saveProfiles(currentList)
+        _profiles.value = currentList
+        _activeProfile.value = cleared
+        repository.updateAuthToken("")
+        viewModelScope.launch(Dispatchers.IO) {
+            mediaCacheManager.clearCache()
+            _rawItems.value = emptyList()
+            _isOfflineMode.value = false
+            refreshCacheSize()
+        }
         loadArchives()
     }
 
@@ -877,16 +1009,30 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
         if (submitPayload.isBlank()) return
 
+        submitPayload(submitPayload, matches.size.coerceAtLeast(1), onResult)
+    }
+
+    private fun submitPayload(submitPayload: String, matchCount: Int, onResult: (String) -> Unit) {
         viewModelScope.launch {
             repository.submitUrl(submitPayload)
                 .onSuccess {
-                    val count = if (matches.size > 1) " (${matches.size} links)" else ""
+                    val count = if (matchCount > 1) " ($matchCount links)" else ""
                     onResult("Queued for download & archive$count")
                     delay(1500)
                     loadArchives()
                 }
-                .onFailure {
-                    onResult("Submit failed: ${it.localizedMessage ?: "Network error"}")
+                .onFailure { err ->
+                    if (err is UnauthorizedException) {
+                        clearExpiredSession()
+                        pendingSharedSubmitPayload = submitPayload
+                        pendingSharedSubmitCount = matchCount
+                        val base = _activeProfile.value.url.trim().trimEnd('/')
+                        val loginUrl = "$base/api/auth/login?appRedirect=archie%3A%2F%2Fauth%2Fcallback"
+                        onResult("Session expired, refreshing Passport sign-in...")
+                        _reauthUrl.tryEmit(loginUrl)
+                    } else {
+                        onResult("Submit failed: ${err.localizedMessage ?: "Network error"}")
+                    }
                 }
         }
     }
@@ -926,8 +1072,18 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val platform: String?
     )
 
+    private data class LoadingAndMeta(
+        val loading: Boolean,
+        val isOfflineMode: Boolean,
+        val updateCacheSizeMb: Float,
+        val isBlurMedia: Boolean
+    )
+
     private data class StateBundle(
         val loading: Boolean,
+        val isOfflineMode: Boolean,
+        val updateCacheSizeMb: Float,
+        val isBlurMedia: Boolean,
         val error: String?,
         val viewerIdx: Int?,
         val activeProf: ServerProfile,

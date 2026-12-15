@@ -53,7 +53,13 @@ data class ArchiveItem(
 ) {
     val validLocalFiles: List<LocalMediaFile> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         if (localFiles.isEmpty()) emptyList()
-        else localFiles.filter { it.filename != "thumb.jpg" && !it.filename.startsWith("thumb_") && it.size > 0L }
+        else localFiles.filter {
+            it.filename != "thumb.jpg" &&
+            it.filename != "preview.webp" &&
+            !it.filename.startsWith("thumb_") &&
+            !it.filename.startsWith("preview_") &&
+            it.size > 0L
+        }
     }
 
     val isPartiallyLocal: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -65,7 +71,7 @@ data class ArchiveItem(
     }
 
     val hasLocalMedia: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        isFullyLocal || isPartiallyLocal || validLocalFiles.isNotEmpty() || (localUrl.isNotBlank() && !localUrl.endsWith("thumb.jpg") && localFiles.none { it.size == 0L })
+        isFullyLocal || isPartiallyLocal || validLocalFiles.isNotEmpty() || (localUrl.isNotBlank() && !localUrl.endsWith("thumb.jpg") && !localUrl.endsWith("preview.webp") && localFiles.none { it.size == 0L })
     }
 
     val totalMediaCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -376,8 +382,8 @@ data class ArchiveItem(
         return listOf(
             CarouselMediaEntry(
                 index = 1,
-                url = finalUrl,
-                isVideo = isVideo && singleUrl.isNotBlank(),
+                url = if (isVideo) singleUrl else finalUrl,
+                isVideo = isVideo,
                 filename = "",
                 thumbnailUrl = defaultImgThumb,
                 isLocal = isSingleLocal,
