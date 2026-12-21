@@ -35,6 +35,17 @@
                     android:host="auth"
                     android:pathPrefix="/callback" />
             </intent-filter>
+        </activity>
+
+        <!-- Headless translucent share target: submits in background without opening the app -->
+        <activity
+            android:name=".ShareReceiverActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:label="archie"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <!-- Share target for single items (text, URL, social media shares) -->
             <intent-filter android:label="archie">
                 <action android:name="android.intent.action.SEND" />

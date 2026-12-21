@@ -7,12 +7,17 @@ import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.bookmedia.gallery.data.ProfilePreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import okhttp3.Cache
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
 
 class BookmediaApplication : Application(), ImageLoaderFactory {
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val profilePrefs: ProfilePreferences by lazy {
         ProfilePreferences(this)
