@@ -3,6 +3,10 @@ package com.bookmedia.gallery.ui
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -12,6 +16,7 @@ import com.bookmedia.gallery.BuildConfig
 import com.bookmedia.gallery.data.BookmediaRepository
 import com.bookmedia.gallery.data.DownloadTaskInfo
 import com.bookmedia.gallery.data.MediaCacheManager
+import com.bookmedia.gallery.data.PendingSharedLink
 import com.bookmedia.gallery.data.ProfilePreferences
 import com.bookmedia.gallery.data.ServerProfile
 import com.bookmedia.gallery.data.UnauthorizedException
@@ -37,6 +42,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 enum class SortOrder(val label: String) {
@@ -133,6 +139,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private var pendingSharedSubmitCount: Int = 1
     private val _reauthUrl = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val reauthUrl = _reauthUrl.asSharedFlow()
+
+    private val _failedSharedLinks = MutableStateFlow(profilePrefs.getFailedSharedLinks())
+    val failedSharedLinks: StateFlow<List<PendingSharedLink>> = _failedSharedLinks.asStateFlow()
+    private val _isRetryingFailedLinks = MutableStateFlow(false)
+    val isRetryingFailedLinks: StateFlow<Boolean> = _isRetryingFailedLinks.asStateFlow()
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val debouncedSearchQueryFlow = _searchQuery
         .debounce { query -> if (query.isBlank()) 0L else 120L }
@@ -344,6 +356,38 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         loadArchives()
         verifyActiveSession()
         checkForUpdates(silent = true)
+        registerNetworkRetryCallback()
+    }
+
+    private fun registerNetworkRetryCallback() {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (_failedSharedLinks.value.isNotEmpty()) {
+                    retryAllFailedSharedLinks(silent = true)
+                }
+            }
+        }
+        networkCallback = callback
+        try {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, callback)
+        } catch (_: Exception) {
+            networkCallback = null
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        networkCallback?.let { cb ->
+            val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            try {
+                cm?.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {}
+        }
+        networkCallback = null
     }
 
     private val _downloadTasks = MutableStateFlow<Map<String, DownloadTaskInfo>>(emptyMap())
@@ -518,6 +562,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     mediaCacheManager.saveArchiveIndex(profileId, merged)
                     refreshCacheSize()
                     checkAndStartPolling()
+                    if (_failedSharedLinks.value.isNotEmpty()) {
+                        retryAllFailedSharedLinks(silent = true)
+                    }
                 }
                 .onFailure { error ->
                     val cached = if (_rawItems.value.isNotEmpty()) {
@@ -1009,10 +1056,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
         if (submitPayload.isBlank()) return
 
-        submitPayload(submitPayload, matches.size.coerceAtLeast(1), onResult)
+        val itemsToQueue = if (matches.isNotEmpty()) matches else listOf(submitPayload)
+        submitPayload(submitPayload, matches.size.coerceAtLeast(1), onResult, itemsToQueue)
     }
 
-    private fun submitPayload(submitPayload: String, matchCount: Int, onResult: (String) -> Unit) {
+    private fun submitPayload(
+        submitPayload: String,
+        matchCount: Int,
+        onResult: (String) -> Unit,
+        itemsToQueue: List<String> = submitPayload.lines().filter { it.isNotBlank() }
+    ) {
         viewModelScope.launch {
             repository.submitUrl(submitPayload)
                 .onSuccess {
@@ -1031,10 +1084,112 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         onResult("Session expired, refreshing Passport sign-in...")
                         _reauthUrl.tryEmit(loginUrl)
                     } else {
-                        onResult("Submit failed: ${err.localizedMessage ?: "Network error"}")
+                        val reason = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Server offline"
+                        _failedSharedLinks.value = profilePrefs.enqueueFailedSharedLinks(itemsToQueue, reason)
+                        onResult("Saved to Pending Links ($reason)")
                     }
                 }
         }
+    }
+
+    fun retryFailedSharedLink(id: String, onResult: ((String) -> Unit)? = null) {
+        val target = _failedSharedLinks.value.firstOrNull { it.id == id } ?: return
+        if (_isRetryingFailedLinks.value) return
+        viewModelScope.launch {
+            _isRetryingFailedLinks.value = true
+            try {
+                repository.submitUrl(target.url)
+                    .onSuccess {
+                        val updated = _failedSharedLinks.value.filterNot { it.id == id }
+                        profilePrefs.saveFailedSharedLinks(updated)
+                        _failedSharedLinks.value = updated
+                        onResult?.invoke("Link sent & archived")
+                        delay(1000)
+                        loadArchives()
+                    }
+                    .onFailure { err ->
+                        if (err is UnauthorizedException) {
+                            clearExpiredSession()
+                            val base = _activeProfile.value.url.trim().trimEnd('/')
+                            _reauthUrl.tryEmit("$base/api/auth/login?appRedirect=archie%3A%2F%2Fauth%2Fcallback")
+                            onResult?.invoke("Session expired — please sign in")
+                        } else {
+                            val reason = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Server offline"
+                            val now = System.currentTimeMillis()
+                            val updated = _failedSharedLinks.value.map {
+                                if (it.id == id) it.copy(errorReason = reason, lastTriedAtMillis = now) else it
+                            }
+                            profilePrefs.saveFailedSharedLinks(updated)
+                            _failedSharedLinks.value = updated
+                            onResult?.invoke("Retry failed: $reason")
+                        }
+                    }
+            } finally {
+                _isRetryingFailedLinks.value = false
+            }
+        }
+    }
+
+    fun retryAllFailedSharedLinks(silent: Boolean = false, onResult: ((String) -> Unit)? = null) {
+        val snapshot = _failedSharedLinks.value
+        if (snapshot.isEmpty() || _isRetryingFailedLinks.value) return
+        viewModelScope.launch {
+            _isRetryingFailedLinks.value = true
+            var sentCount = 0
+            try {
+                for (item in snapshot) {
+                    val result = repository.submitUrl(item.url)
+                    if (result.isSuccess) {
+                        sentCount++
+                        val updated = _failedSharedLinks.value.filterNot { it.id == item.id }
+                        profilePrefs.saveFailedSharedLinks(updated)
+                        _failedSharedLinks.value = updated
+                    } else {
+                        val err = result.exceptionOrNull()
+                        if (err is UnauthorizedException) {
+                            if (!silent) {
+                                clearExpiredSession()
+                                val base = _activeProfile.value.url.trim().trimEnd('/')
+                                _reauthUrl.tryEmit("$base/api/auth/login?appRedirect=archie%3A%2F%2Fauth%2Fcallback")
+                                onResult?.invoke("Session expired — please sign in")
+                            }
+                            break
+                        }
+                        val reason = err?.localizedMessage?.takeIf { it.isNotBlank() } ?: "Server offline"
+                        val now = System.currentTimeMillis()
+                        val updated = _failedSharedLinks.value.map {
+                            if (it.id == item.id) it.copy(errorReason = reason, lastTriedAtMillis = now) else it
+                        }
+                        profilePrefs.saveFailedSharedLinks(updated)
+                        _failedSharedLinks.value = updated
+                        // Stop early if the server itself is unreachable
+                        if (err is IOException) {
+                            break
+                        }
+                    }
+                }
+                if (sentCount > 0) {
+                    onResult?.invoke("Synced $sentCount pending link${if (sentCount == 1) "" else "s"}")
+                    delay(1000)
+                    loadArchives()
+                } else if (!silent) {
+                    onResult?.invoke("Could not sync pending links — server still unreachable")
+                }
+            } finally {
+                _isRetryingFailedLinks.value = false
+            }
+        }
+    }
+
+    fun deleteFailedSharedLink(id: String) {
+        val updated = _failedSharedLinks.value.filterNot { it.id == id }
+        profilePrefs.saveFailedSharedLinks(updated)
+        _failedSharedLinks.value = updated
+    }
+
+    fun clearAllFailedSharedLinks() {
+        profilePrefs.saveFailedSharedLinks(emptyList())
+        _failedSharedLinks.value = emptyList()
     }
 
     fun deleteLocalMedia(rowId: Long) {

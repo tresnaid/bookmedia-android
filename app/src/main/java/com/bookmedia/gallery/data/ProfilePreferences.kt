@@ -5,6 +5,16 @@ import android.content.SharedPreferences
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.UUID
+
+@Serializable
+data class PendingSharedLink(
+    val id: String = UUID.randomUUID().toString(),
+    val url: String,
+    val errorReason: String = "Server offline",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val lastTriedAtMillis: Long? = null
+)
 
 @Serializable
 data class ServerProfile(
@@ -34,6 +44,7 @@ class ProfilePreferences(context: Context) {
         private const val KEY_GRID_ASPECT = "grid_aspect"
         private const val KEY_FAVORITES = "user_favorites_set"
         private const val KEY_AUTO_CACHE = "auto_cache_favorites"
+        private const val KEY_FAILED_SHARED_LINKS = "failed_shared_links"
         private const val DEFAULT_URL = "http://192.168.18.11:8080"
     }
 
@@ -135,5 +146,48 @@ class ProfilePreferences(context: Context) {
 
     fun setAutoCacheFavorites(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_CACHE, enabled).apply()
+    }
+
+    fun getFailedSharedLinks(): List<PendingSharedLink> {
+        val serialized = prefs.getString(KEY_FAILED_SHARED_LINKS, null) ?: return emptyList()
+        if (serialized.isBlank()) return emptyList()
+        return try {
+            json.decodeFromString<List<PendingSharedLink>>(serialized)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveFailedSharedLinks(links: List<PendingSharedLink>) {
+        val serialized = json.encodeToString(links)
+        prefs.edit().putString(KEY_FAILED_SHARED_LINKS, serialized).apply()
+    }
+
+    fun enqueueFailedSharedLinks(urls: List<String>, errorReason: String): List<PendingSharedLink> {
+        val current = getFailedSharedLinks().toMutableList()
+        val now = System.currentTimeMillis()
+        for (rawUrl in urls) {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isBlank()) continue
+            val existingIdx = current.indexOfFirst { it.url == trimmed }
+            if (existingIdx >= 0) {
+                current[existingIdx] = current[existingIdx].copy(
+                    errorReason = errorReason,
+                    lastTriedAtMillis = now
+                )
+            } else {
+                current.add(
+                    0,
+                    PendingSharedLink(
+                        url = trimmed,
+                        errorReason = errorReason,
+                        createdAtMillis = now,
+                        lastTriedAtMillis = now
+                    )
+                )
+            }
+        }
+        saveFailedSharedLinks(current)
+        return current
     }
 }

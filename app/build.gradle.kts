@@ -13,8 +13,8 @@ android {
         applicationId = "com.bookmedia.gallery"
         minSdk = 26
         targetSdk = 35
-        versionCode = 59
-        versionName = "0.3.51"
+        versionCode = 60
+        versionName = "0.3.52"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

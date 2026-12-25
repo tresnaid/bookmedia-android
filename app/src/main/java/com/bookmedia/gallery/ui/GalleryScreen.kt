@@ -418,6 +418,8 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
     val downloadTasks by viewModel.downloadTasks.collectAsState()
     val downloadingToDeviceIds by viewModel.downloadingToDeviceIds.collectAsState()
     val downloadedToDeviceIds by viewModel.downloadedToDeviceIds.collectAsState()
+    val failedSharedLinks by viewModel.failedSharedLinks.collectAsState()
+    val isRetryingFailedLinks by viewModel.isRetryingFailedLinks.collectAsState()
     var selectedSection by remember { mutableStateOf(MainGallerySection.MEDIA) }
     var selectedCreator by remember { mutableStateOf<String?>(null) }
     var creatorSearchQuery by remember { mutableStateOf("") }
@@ -426,6 +428,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
     var showAlbumSearch by remember { mutableStateOf(false) }
     var albumSortOption by remember { mutableStateOf(AlbumSortOption.NEWEST) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showPendingLinksDialog by remember { mutableStateOf(false) }
     var showBrowseOptions by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var activeVerticalReaderId by remember { mutableStateOf<Long?>(null) }
@@ -440,11 +443,13 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
 
     val context = LocalContext.current
 
-    BackHandler(enabled = activeVerticalReaderItem != null || state.activeViewerIndex != null || showSettingsDialog || showBrowseOptions || showSearch || showCreatorSearch || showAlbumSearch || selectedCreator != null || selectedSection != MainGallerySection.MEDIA) {
+    BackHandler(enabled = activeVerticalReaderItem != null || state.activeViewerIndex != null || showPendingLinksDialog || showSettingsDialog || showBrowseOptions || showSearch || showCreatorSearch || showAlbumSearch || selectedCreator != null || selectedSection != MainGallerySection.MEDIA) {
         if (activeVerticalReaderItem != null) {
             activeVerticalReaderId = null
         } else if (state.activeViewerIndex != null) {
             viewModel.closeViewer()
+        } else if (showPendingLinksDialog) {
+            showPendingLinksDialog = false
         } else if (showSettingsDialog) {
             showSettingsDialog = false
         } else if (showBrowseOptions) {
@@ -481,8 +486,12 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                         onToggleBlurMedia = viewModel::toggleBlurMedia,
                         sortOrder = state.sortOrder,
                         onToggleSort = viewModel::toggleSortOrder,
+                        hasActiveFilter = state.selectedMediaFilter != MediaFilter.ALL || state.selectedPlatform != null || state.isLocalOnly,
+                        activeProfile = state.activeProfile,
+                        pendingLinksCount = failedSharedLinks.size,
                         onOpenSearch = { showSearch = !showSearch },
-                        onOpenBrowseOptions = { showBrowseOptions = true }
+                        onOpenBrowseOptions = { showBrowseOptions = true },
+                        onOpenSettings = { showSettingsDialog = true }
                     )
 
                     UpdateBanner(
@@ -612,7 +621,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                                         gridAspect = state.gridAspect,
                                         cacheManager = viewModel.mediaCacheManager,
                                         isBlurMedia = state.isBlurMedia,
-                                        isFavorite = viewModel::isFavorite,
+                                        favoriteIds = state.favoriteIds,
                                         onItemClick = { index -> viewModel.openViewer(index) },
                                         onOpenVerticalReader = openVerticalReader
                                     )
@@ -688,7 +697,10 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                             onSelectSection = { selectedSection = it },
                             currentSort = state.creatorSortOption,
                             onSortSelected = { viewModel.setCreatorSortOption(it) },
-                            onToggleSearch = { showCreatorSearch = !showCreatorSearch }
+                            onToggleSearch = { showCreatorSearch = !showCreatorSearch },
+                            activeProfile = state.activeProfile,
+                            pendingLinksCount = failedSharedLinks.size,
+                            onOpenSettings = { showSettingsDialog = true }
                         )
 
                         if (showCreatorSearch) {
@@ -784,7 +796,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                                 baseUrl = state.serverUrl,
                                 cacheManager = viewModel.mediaCacheManager,
                                 isBlurMedia = state.isBlurMedia,
-                                isFavorite = viewModel::isFavorite,
+                                favoriteIds = state.favoriteIds,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 onOpenAlbum = openVerticalReader
                             )
@@ -803,7 +815,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                 cacheManager = viewModel.mediaCacheManager,
                 isBlurMedia = state.isBlurMedia,
                 onToggleBlurMedia = viewModel::toggleBlurMedia,
-                isFavorite = viewModel::isFavorite,
+                favoriteIds = state.favoriteIds,
                 onToggleFavorite = viewModel::toggleFavorite,
                 onRequestLocalDownload = viewModel::requestLocalDownload,
                 onDeleteLocalMedia = viewModel::deleteLocalMedia,
@@ -836,7 +848,7 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                 cacheManager = viewModel.mediaCacheManager,
                 isBlurMedia = state.isBlurMedia,
                 onToggleBlurMedia = viewModel::toggleBlurMedia,
-                isFavorite = viewModel.isFavorite(readerItem.id),
+                isFavorite = state.favoriteIds.contains(readerItem.id),
                 onToggleFavorite = { viewModel.toggleFavorite(readerItem.id) },
                 downloadTasks = downloadTasks,
                 isDownloadingToDevice = downloadingToDeviceIds.contains(readerItem.id),
@@ -862,6 +874,8 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
                 cacheSizeMb = state.cacheSizeMb,
                 updateCacheSizeMb = state.updateCacheSizeMb,
                 updateState = state.updateState,
+                pendingLinksCount = failedSharedLinks.size,
+                onOpenPendingLinks = { showPendingLinksDialog = true },
                 onToggleAutoCache = viewModel::toggleAutoCacheFavorites,
                 onClearCache = {
                     viewModel.clearMediaCache()
@@ -894,6 +908,31 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
             )
         }
 
+        if (showPendingLinksDialog) {
+            PendingSharedLinksScreen(
+                links = failedSharedLinks,
+                isRetrying = isRetryingFailedLinks,
+                onRetryLink = { id ->
+                    viewModel.retryFailedSharedLink(id) { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onRetryAll = {
+                    viewModel.retryAllFailedSharedLinks(silent = false) { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onDeleteLink = { id ->
+                    viewModel.deleteFailedSharedLink(id)
+                },
+                onClearAll = {
+                    viewModel.clearAllFailedSharedLinks()
+                    Toast.makeText(context, "Pending links cleared", Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = { showPendingLinksDialog = false }
+            )
+        }
+
         if (showBrowseOptions) {
             BrowseOptionsSheet(
                 activeProfile = state.activeProfile,
@@ -921,6 +960,51 @@ fun GalleryScreen(viewModel: GalleryViewModel) {
 }
 
 @Composable
+fun SettingsEntryButton(
+    activeProfile: com.bookmedia.gallery.data.ServerProfile?,
+    pendingLinksCount: Int,
+    onClick: () -> Unit
+) {
+    val isSignedIn = activeProfile != null && activeProfile.token.isNotBlank()
+    val displayName = activeProfile?.userName?.ifBlank {
+        activeProfile.userEmail.substringBefore("@")
+    }.orEmpty().ifBlank { if (isSignedIn) "Account" else "Archie" }
+
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isSignedIn && activeProfile != null) {
+            AccountAvatar(
+                pictureUrl = activeProfile.userPicture,
+                displayName = displayName,
+                isSignedIn = true,
+                size = 28.dp
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.Settings,
+                contentDescription = "Account & Settings",
+                tint = TextPrimary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        if (pendingLinksCount > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 4.dp, end = 4.dp)
+                    .size(8.dp)
+                    .background(Accent, CircleShape)
+            )
+        }
+    }
+}
+
+@Composable
 fun GalleryMediaTopBar(
     onSelectSection: (MainGallerySection) -> Unit,
     isLocalOnly: Boolean,
@@ -931,8 +1015,12 @@ fun GalleryMediaTopBar(
     onToggleBlurMedia: () -> Unit = {},
     sortOrder: SortOrder,
     onToggleSort: () -> Unit,
+    hasActiveFilter: Boolean = false,
+    activeProfile: com.bookmedia.gallery.data.ServerProfile? = null,
+    pendingLinksCount: Int = 0,
     onOpenSearch: () -> Unit,
-    onOpenBrowseOptions: () -> Unit
+    onOpenBrowseOptions: () -> Unit,
+    onOpenSettings: () -> Unit = {}
 ) {
     Row(
         modifier = Modifier
@@ -998,16 +1086,24 @@ fun GalleryMediaTopBar(
             IconButton(onClick = onOpenSearch, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.Default.Search, contentDescription = "Search media", tint = TextPrimary, modifier = Modifier.size(19.dp))
             }
-            IconButton(onClick = onOpenBrowseOptions, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.Tune, contentDescription = "Browse options", tint = TextPrimary, modifier = Modifier.size(19.dp))
-            }
-            IconButton(onClick = onToggleSort, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    Icons.Default.SwapVert,
-                    contentDescription = "Sort: ${sortOrder.label}",
-                    tint = if (sortOrder == SortOrder.OLDEST) Accent else TextPrimary,
-                    modifier = Modifier.size(19.dp)
-                )
+            Box(modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onOpenBrowseOptions, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.Default.Tune,
+                        contentDescription = "Browse options",
+                        tint = if (hasActiveFilter) Accent else TextPrimary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                if (hasActiveFilter) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 6.dp, end = 6.dp)
+                            .size(7.dp)
+                            .background(Accent, CircleShape)
+                    )
+                }
             }
             IconButton(
                 onClick = onToggleFavoritesOnly,
@@ -1022,23 +1118,16 @@ fun GalleryMediaTopBar(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            IconButton(
-                onClick = onToggleLocal,
-                modifier = Modifier
-                    .size(36.dp)
-                    .background(if (isLocalOnly) Color(0xFFD8EADF) else Color.Transparent, RoundedCornerShape(8.dp))
-            ) {
-                Icon(
-                    Icons.Default.DownloadDone,
-                    contentDescription = if (isLocalOnly) "Showing media saved to the server" else "Show media saved to the server",
-                    tint = if (isLocalOnly) Color(0xFF275A3C) else TextPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            SettingsEntryButton(
+                activeProfile = activeProfile,
+                pendingLinksCount = pendingLinksCount,
+                onClick = onOpenSettings
+            )
         }
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun BrowseOptionsSheet(
     activeProfile: com.bookmedia.gallery.data.ServerProfile? = null,
@@ -1049,15 +1138,19 @@ fun BrowseOptionsSheet(
     sortOrder: SortOrder,
     gridAspect: GridAspect,
     onApply: (MediaFilter, String?, Boolean, SortOrder, GridAspect) -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    var selectedTab by remember { mutableStateOf(0) }
     var draftMediaFilter by remember(selectedMediaFilter) { mutableStateOf(selectedMediaFilter) }
     var draftPlatform by remember(selectedPlatform) { mutableStateOf(selectedPlatform) }
     var draftLocalOnly by remember(isLocalOnly) { mutableStateOf(isLocalOnly) }
     var draftSortOrder by remember(sortOrder) { mutableStateOf(sortOrder) }
     var draftGridAspect by remember(gridAspect) { mutableStateOf(gridAspect) }
     val navigationBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    val hasActiveFilter = draftMediaFilter != MediaFilter.ALL || draftPlatform != null || draftLocalOnly
+    val hasModifiedState = hasActiveFilter || draftSortOrder != SortOrder.NEWEST || draftGridAspect != GridAspect.SQUARE
 
     Box(
         modifier = Modifier
@@ -1069,21 +1162,35 @@ fun BrowseOptionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(BackgroundLight, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + navigationBarPadding)
+                .background(BackgroundLight, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp + navigationBarPadding)
                 .clickable(enabled = false) {},
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Drag handle
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .background(BorderSubtle.copy(alpha = 0.8f), CircleShape)
+                )
+            }
+
+            // Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp),
+                    .height(40.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    "Browse",
-                    fontSize = 20.sp,
+                    text = "Browse",
+                    fontSize = 21.sp,
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.SemiBold,
                     color = TextPrimary
@@ -1092,11 +1199,66 @@ fun BrowseOptionsSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextPrimary)
+                    if (hasModifiedState) {
+                        TextButton(
+                            onClick = {
+                                draftMediaFilter = MediaFilter.ALL
+                                draftPlatform = null
+                                draftLocalOnly = false
+                                draftSortOrder = SortOrder.NEWEST
+                                draftGridAspect = GridAspect.SQUARE
+                            }
+                        ) {
+                            Text(
+                                text = "Reset",
+                                color = Accent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "Close options", tint = TextPrimary)
+                    }
+                }
+            }
+
+            // 2-Tab Switcher: Filter | View
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = SurfaceElevated,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val filterLabel = if (hasActiveFilter) "Filter •" else "Filter"
+                    val viewLabel = "View (${draftSortOrder.label} · ${draftGridAspect.label})"
+                    listOf(filterLabel, viewLabel).forEachIndexed { index, title ->
+                        val isSelected = selectedTab == index
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isSelected) SurfaceLight else Color.Transparent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { selectedTab = index }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = title,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (isSelected) Accent else TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1106,183 +1268,247 @@ fun BrowseOptionsSheet(
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                if (activeProfile != null) {
-                    val isSignedIn = activeProfile.token.isNotBlank()
-                    val displayName = activeProfile.userName.ifBlank {
-                        activeProfile.userEmail.substringBefore("@")
-                    }.ifBlank { if (isSignedIn) "Passport Account" else "Guest" }
-                    val subtitle = if (isSignedIn) {
-                        activeProfile.userEmail.ifBlank { activeProfile.name }
-                    } else {
-                        "Sign in with Passport on ${activeProfile.name}"
+                if (selectedTab == 0) {
+                    // MEDIA TYPE
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "MEDIA TYPE",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextSecondary,
+                            letterSpacing = 0.8.sp
+                        )
+                        androidx.compose.foundation.layout.FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MediaFilter.entries.forEach { filter ->
+                                val selected = filter == draftMediaFilter
+                                val icon = when (filter) {
+                                    MediaFilter.ALL -> Icons.Default.Collections
+                                    MediaFilter.PHOTOS -> Icons.Default.Image
+                                    MediaFilter.VIDEOS -> Icons.Default.Videocam
+                                    MediaFilter.FAVORITES -> Icons.Default.Favorite
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) Accent.copy(alpha = 0.12f) else SurfaceLight,
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (selected) Accent else BorderSubtle
+                                    ),
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { draftMediaFilter = filter }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = null,
+                                            tint = if (selected) Accent else TextSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = filter.label,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (selected) Accent else TextPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
+
+                    // PLATFORM
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "PLATFORM",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextSecondary,
+                            letterSpacing = 0.8.sp
+                        )
+                        androidx.compose.foundation.layout.FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val allSelected = draftPlatform == null
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = if (allSelected) Accent.copy(alpha = 0.12f) else SurfaceLight,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (allSelected) Accent else BorderSubtle
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(100.dp))
+                                    .clickable { draftPlatform = null }
+                            ) {
+                                Text(
+                                    text = "All Platforms",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (allSelected) Accent else TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                            availablePlatforms.forEach { platform ->
+                                val selected = draftPlatform.equals(platform, ignoreCase = true)
+                                Surface(
+                                    shape = RoundedCornerShape(100.dp),
+                                    color = if (selected) Accent.copy(alpha = 0.12f) else SurfaceLight,
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (selected) Accent else BorderSubtle
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(100.dp))
+                                        .clickable { draftPlatform = if (selected) null else platform }
+                                ) {
+                                    Text(
+                                        text = platform.uppercase(),
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (selected) Accent else TextPrimary,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // STORAGE FILTER
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = SurfaceElevated,
                         border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onOpenSettings() }
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { draftLocalOnly = !draftLocalOnly }
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            AccountAvatar(
-                                pictureUrl = activeProfile.userPicture,
-                                displayName = displayName,
-                                isSignedIn = isSignedIn,
-                                size = 36.dp
-                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = displayName,
+                                    text = "Saved on server only",
                                     fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextPrimary
                                 )
                                 Text(
-                                    text = subtitle,
-                                    fontSize = 12.sp,
-                                    color = TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = "Hide items that haven't finished downloading",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
                                 )
                             }
-                            Text(
-                                text = if (isSignedIn) "Account" else "Sign in",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Accent
+                            Switch(
+                                checked = draftLocalOnly,
+                                onCheckedChange = { draftLocalOnly = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Color(0xFF2F6B45),
+                                    uncheckedThumbColor = SurfaceLight,
+                                    uncheckedTrackColor = BorderSubtle,
+                                    uncheckedBorderColor = Color.Transparent
+                                )
                             )
                         }
                     }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                ) {
-                    MediaFilter.entries.forEach { filter ->
-                        val selected = filter == draftMediaFilter
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .background(if (selected) Accent else SurfaceLight)
-                                .clickable { draftMediaFilter = filter },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                filter.label,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (selected) Color.White else TextPrimary
-                            )
-                        }
-                    }
-                }
-
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item {
-                        FilterChip(
-                            selected = draftPlatform == null,
-                            onClick = { draftPlatform = null },
-                            label = { Text("All Platforms") },
-                            colors = chipColors()
+                } else {
+                    // VIEW TAB: SORT ORDER
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "SORT ORDER",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextSecondary,
+                            letterSpacing = 0.8.sp
                         )
-                    }
-                    items(availablePlatforms) { platform ->
-                        FilterChip(
-                            selected = draftPlatform.equals(platform, ignoreCase = true),
-                            onClick = { draftPlatform = platform },
-                            label = { Text(platform.uppercase()) },
-                            colors = chipColors()
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = SurfaceElevated,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
-                                .clickable { draftLocalOnly = !draftLocalOnly }
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Only media saved to the server", fontSize = 13.sp, color = TextPrimary)
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 44.dp, height = 24.dp)
-                                    .background(if (draftLocalOnly) Color(0xFFD8EADF) else BorderSubtle, CircleShape)
-                                    .padding(start = if (draftLocalOnly) 20.dp else 0.dp),
-                                contentAlignment = if (draftLocalOnly) Alignment.CenterEnd else Alignment.CenterStart
-                            ) {
-                                Box(
+                            SortOrder.entries.forEach { order ->
+                                val selected = order == draftSortOrder
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) Accent.copy(alpha = 0.12f) else SurfaceLight,
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (selected) Accent else BorderSubtle
+                                    ),
                                     modifier = Modifier
-                                        .size(24.dp)
-                                        .background(if (draftLocalOnly) Color(0xFF2F6B45) else SurfaceLight, CircleShape)
-                                )
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { draftSortOrder = order }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = order.label,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (selected) Accent else TextPrimary
+                                        )
+                                    }
+                                }
                             }
                         }
-                        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
+                    }
+
+                    // VIEW TAB: GRID ASPECT
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "GRID ASPECT",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextSecondary,
+                            letterSpacing = 0.8.sp
+                        )
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
-                                .clickable {
-                                    draftSortOrder = if (draftSortOrder == SortOrder.NEWEST) SortOrder.OLDEST else SortOrder.NEWEST
-                                }
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Sort order", fontSize = 13.sp, color = TextPrimary)
-                            Text(draftSortOrder.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Accent)
-                        }
-                        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             GridAspect.entries.forEach { aspect ->
                                 val selected = aspect == draftGridAspect
-                                Box(
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) Accent.copy(alpha = 0.12f) else SurfaceLight,
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (selected) Accent else BorderSubtle
+                                    ),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(38.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (selected) Accent else SurfaceLight)
-                                        .clickable { draftGridAspect = aspect },
-                                    contentAlignment = Alignment.Center
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { draftGridAspect = aspect }
                                 ) {
-                                    Text(
-                                        text = "Grid ${aspect.label}",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (selected) Color.White else TextPrimary
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Grid ${aspect.label}",
+                                            fontSize = 13.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (selected) Accent else TextPrimary
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1290,18 +1516,26 @@ fun BrowseOptionsSheet(
                 }
             }
 
-            TextButton(
-                onClick = {
-                    onApply(draftMediaFilter, draftPlatform, draftLocalOnly, draftSortOrder, draftGridAspect)
-                    onDismiss()
-                },
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Accent,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Accent)
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        onApply(draftMediaFilter, draftPlatform, draftLocalOnly, draftSortOrder, draftGridAspect)
+                        onDismiss()
+                    }
             ) {
-                Text("Apply", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Apply",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }
@@ -1403,7 +1637,7 @@ fun MediaGrid(
     gridAspect: GridAspect,
     cacheManager: MediaCacheManager,
     isBlurMedia: Boolean = false,
-    isFavorite: (Long) -> Boolean,
+    favoriteIds: Set<Long>,
     onItemClick: (Int) -> Unit,
     onOpenVerticalReader: (ArchiveItem) -> Unit = {}
 ) {
@@ -1421,7 +1655,7 @@ fun MediaGrid(
                 aspectRatio = gridAspect.ratio,
                 cacheManager = cacheManager,
                 isBlurMedia = isBlurMedia,
-                isFavorite = isFavorite(item.id),
+                isFavorite = favoriteIds.contains(item.id),
                 onClick = { onItemClick(index) },
                 onOpenVerticalReader = onOpenVerticalReader
             )
@@ -1624,7 +1858,7 @@ fun MediaViewerOverlay(
     cacheManager: MediaCacheManager,
     isBlurMedia: Boolean = false,
     onToggleBlurMedia: () -> Unit = {},
-    isFavorite: (Long) -> Boolean,
+    favoriteIds: Set<Long>,
     onToggleFavorite: (Long) -> Unit,
     onRequestLocalDownload: (Long) -> Unit,
     onDeleteLocalMedia: (Long) -> Unit,
@@ -1834,14 +2068,15 @@ fun MediaViewerOverlay(
                                     )
                                 }
                             }
+                            val isPostFavorite = favoriteIds.contains(post.id)
                             IconButton(
                                 onClick = { onToggleFavorite(post.id) },
                                 modifier = Modifier.size(44.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (isFavorite(post.id)) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    imageVector = if (isPostFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                     contentDescription = "Favorite",
-                                    tint = if (isFavorite(post.id)) Color(0xFFE25C6A) else Color.White
+                                    tint = if (isPostFavorite) Color(0xFFE25C6A) else Color.White
                                 )
                             }
                             IconButton(
@@ -2700,6 +2935,8 @@ fun ServerProfilesScreen(
     cacheSizeMb: Float = 0f,
     updateCacheSizeMb: Float = 0f,
     updateState: UpdateState = UpdateState.Idle,
+    pendingLinksCount: Int = 0,
+    onOpenPendingLinks: () -> Unit = {},
     onToggleAutoCache: () -> Unit = {},
     onClearCache: () -> Unit = {},
     onClearUpdateCache: () -> Unit = {},
@@ -2711,6 +2948,7 @@ fun ServerProfilesScreen(
     onSignOut: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    var selectedTab by remember { mutableStateOf(0) }
     var isAdding by remember { mutableStateOf(false) }
     var profileName by remember { mutableStateOf("") }
     var profileUrl by remember { mutableStateOf("http://192.168.18.64:8080") }
@@ -2742,11 +2980,72 @@ fun ServerProfilesScreen(
             }
             HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
 
+            // 3-Tab Bar: Account | Sync & Storage | App
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = SurfaceElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val tabs = listOf("Account", "Sync & Storage", "App")
+                    tabs.forEachIndexed { index, title ->
+                        val isSelected = selectedTab == index
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isSelected) SurfaceLight else Color.Transparent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { selectedTab = index }
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = title,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (isSelected) Accent else TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (index == 1 && pendingLinksCount > 0) {
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Accent
+                                    ) {
+                                        Text(
+                                            text = pendingLinksCount.toString(),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             androidx.compose.foundation.lazy.LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (selectedTab == 0) {
                 item {
                     Text(
                         "ACCOUNT",
@@ -3108,10 +3407,12 @@ fun ServerProfilesScreen(
                     }
                 }
 
+                } // end selectedTab == 0
+
+                if (selectedTab == 1) {
                 item {
-                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        "OFFLINE & CACHE",
+                        "OFFLINE QUEUE & CACHE",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextSecondary,
@@ -3126,6 +3427,54 @@ fun ServerProfilesScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                                    .clickable { onOpenPendingLinks() }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Pending Shared Links", fontSize = 14.sp, color = TextPrimary)
+                                    Text(
+                                        text = if (pendingLinksCount == 0) {
+                                            "No failed links queued"
+                                        } else {
+                                            "$pendingLinksCount link${if (pendingLinksCount == 1) "" else "s"} waiting to sync"
+                                        },
+                                        fontSize = 11.sp,
+                                        color = if (pendingLinksCount > 0) Accent else TextSecondary
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (pendingLinksCount > 0) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Accent.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = pendingLinksCount.toString(),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Accent,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = "Open Pending Shared Links",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -3175,10 +3524,12 @@ fun ServerProfilesScreen(
                     }
                 }
 
+                } // end selectedTab == 1
+
+                if (selectedTab == 2) {
                 item {
-                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        "APP",
+                        "APPLICATION",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextSecondary,
@@ -3236,6 +3587,202 @@ fun ServerProfilesScreen(
                                 )
                                 TextButton(onClick = onClearUpdateCache) {
                                     Text("Clear", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+                } // end selectedTab == 2
+            }
+        }
+    }
+}
+
+@Composable
+fun PendingSharedLinksScreen(
+    links: List<com.bookmedia.gallery.data.PendingSharedLink>,
+    isRetrying: Boolean,
+    onRetryLink: (String) -> Unit,
+    onRetryAll: () -> Unit,
+    onDeleteLink: (String) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val dateFormat = remember {
+        java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.getDefault())
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = BackgroundLight) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(60.dp)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = TextPrimary
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Pending Shared Links",
+                    fontSize = 20.sp,
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (links.isNotEmpty()) {
+                    TextButton(
+                        onClick = onRetryAll,
+                        enabled = !isRetrying
+                    ) {
+                        if (isRetrying) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Accent
+                            )
+                        } else {
+                            Text(
+                                text = "Retry All",
+                                color = Accent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = onClearAll,
+                        enabled = !isRetrying
+                    ) {
+                        Text(
+                            text = "Clear",
+                            color = Color(0xFF9E2A2B),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+
+            if (links.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudDone,
+                            contentDescription = null,
+                            tint = TextSecondary.copy(alpha = 0.6f),
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Text(
+                            text = "No pending links",
+                            fontSize = 17.sp,
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "Links shared from other apps that fail to upload will be saved here and retried automatically when the server is reachable.",
+                            fontSize = 13.sp,
+                            color = TextSecondary,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(links, key = { it.id }) { link ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = SurfaceElevated,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = link.url,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextPrimary,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = link.errorReason,
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF9E2A2B),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Saved ${dateFormat.format(java.util.Date(link.createdAtMillis))}",
+                                            fontSize = 11.sp,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        TextButton(
+                                            onClick = { onRetryLink(link.id) },
+                                            enabled = !isRetrying
+                                        ) {
+                                            Text(
+                                                text = "Retry",
+                                                color = Accent,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteLink(link.id) },
+                                            enabled = !isRetrying,
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = "Delete pending link",
+                                                tint = TextSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3730,7 +4277,10 @@ fun CreatorsTopBar(
     onSelectSection: (MainGallerySection) -> Unit,
     currentSort: CreatorSortOption,
     onSortSelected: (CreatorSortOption) -> Unit,
-    onToggleSearch: () -> Unit
+    onToggleSearch: () -> Unit,
+    activeProfile: com.bookmedia.gallery.data.ServerProfile? = null,
+    pendingLinksCount: Int = 0,
+    onOpenSettings: () -> Unit = {}
 ) {
     var showSortMenu by remember { mutableStateOf(false) }
 
@@ -3837,6 +4387,12 @@ fun CreatorsTopBar(
                     }
                 }
             }
+
+            SettingsEntryButton(
+                activeProfile = activeProfile,
+                pendingLinksCount = pendingLinksCount,
+                onClick = onOpenSettings
+            )
         }
     }
 }
@@ -4054,7 +4610,7 @@ fun CreatorAlbumsScreen(
     baseUrl: String,
     cacheManager: MediaCacheManager,
     isBlurMedia: Boolean = false,
-    isFavorite: (Long) -> Boolean,
+    favoriteIds: Set<Long>,
     onToggleFavorite: (Long) -> Unit,
     onOpenAlbum: (ArchiveItem) -> Unit
 ) {
@@ -4098,7 +4654,7 @@ fun CreatorAlbumsScreen(
                     baseUrl = baseUrl,
                     cacheManager = cacheManager,
                     isBlurMedia = isBlurMedia,
-                    isFavorite = isFavorite(album.id),
+                    isFavorite = favoriteIds.contains(album.id),
                     onToggleFavorite = { onToggleFavorite(album.id) },
                     onClick = { onOpenAlbum(album) }
                 )
@@ -4163,16 +4719,21 @@ fun CreatorAlbumItemCard(
                     onClick = onToggleFavorite,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(4.dp)
-                        .size(32.dp)
-                        .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                        .size(44.dp)
                 ) {
-                    Icon(
-                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "Favorite",
-                        tint = if (isFavorite) Accent else Color.White,
-                        modifier = Modifier.size(17.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = "Favorite",
+                            tint = if (isFavorite) Accent else Color.White,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                 }
 
                 // Media breakdown badge on top-end
