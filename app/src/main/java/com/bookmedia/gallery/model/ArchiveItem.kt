@@ -55,10 +55,10 @@ data class ArchiveItem(
         if (localFiles.isEmpty()) emptyList()
         else localFiles.filter {
             it.filename != "thumb.jpg" &&
-            it.filename != "preview.webp" &&
-            !it.filename.startsWith("thumb_") &&
-            !it.filename.startsWith("preview_") &&
-            it.size > 0L
+                it.filename != "preview.webp" &&
+                !it.filename.startsWith("thumb_") &&
+                !it.filename.startsWith("preview_") &&
+                it.size > 0L
         }
     }
 
@@ -71,7 +71,12 @@ data class ArchiveItem(
     }
 
     val hasLocalMedia: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        isFullyLocal || isPartiallyLocal || validLocalFiles.isNotEmpty() || (localUrl.isNotBlank() && !localUrl.endsWith("thumb.jpg") && !localUrl.endsWith("preview.webp") && localFiles.none { it.size == 0L })
+        isFullyLocal || isPartiallyLocal || validLocalFiles.isNotEmpty() || (
+            localUrl.isNotBlank() &&
+                !localUrl.endsWith("thumb.jpg") &&
+                !localUrl.endsWith("preview.webp") &&
+                localFiles.none { it.size == 0L }
+            )
     }
 
     val totalMediaCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -85,20 +90,21 @@ data class ArchiveItem(
 
     val isDirectVideo: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
         (hasLocalMedia && (isVideoFilename(localUrl) || validLocalFiles.any { it.type == "video" })) ||
-        isVideoFilename(submittedUrl) ||
-        isVideoFilename(canonicalUrl)
+            isVideoFilename(submittedUrl) ||
+            isVideoFilename(canonicalUrl)
     }
 
     val isVideo: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
         platform.lowercase() in VIDEO_PLATFORMS ||
-        isDirectVideo ||
-        mediaItems.any {
-            it.type.equals("video", ignoreCase = true) || isVideoFilename(it.filename)
-        } ||
-        validLocalFiles.any {
-            it.type.equals("video", ignoreCase = true) || isVideoFilename(it.filename)
-        } ||
-        (thumbnailUrl.isNotEmpty() && !IMAGE_EXT_REGEX.matches(submittedUrl))
+            type.equals("video", ignoreCase = true) ||
+            isDirectVideo ||
+            previewUrl.isNotBlank() ||
+            mediaItems.any {
+                it.type.equals("video", ignoreCase = true) || isVideoFilename(it.filename)
+            } ||
+            validLocalFiles.any {
+                it.type.equals("video", ignoreCase = true) || isVideoFilename(it.filename)
+            }
     }
 
     val videoCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -133,48 +139,8 @@ data class ArchiveItem(
     val displayUrl: String
         get() = canonicalUrl.ifBlank { submittedUrl }
 
-    fun resolveThumbnailCandidates(baseUrl: String): List<String> {
-        val candidates = buildList {
-            val localPhotos = validLocalFiles.filter {
-                it.type.equals("photo", ignoreCase = true) || isImageUrl(it.url) || isImageUrl(it.filename)
-            }
-
-            // Prefer local server endpoint /media/$id/thumb.jpg first, as it's permanently reliable
-            if (thumbnailUrl.isNotBlank() && thumbnailUrl.startsWith("/media/")) {
-                add(thumbnailUrl)
-            }
-            add("/media/$id/thumb.jpg")
-
-            localPhotos.forEach { add(it.url) }
-            mediaItems.forEach { mi ->
-                if (mi.thumbnailUrl.isNotBlank() && mi.thumbnailUrl.startsWith("/media/")) add(mi.thumbnailUrl)
-                if (mi.type.equals("photo", ignoreCase = true) || isImageUrl(mi.filename)) {
-                    add("/media/$id/${mi.filename}")
-                }
-            }
-
-            if (thumbnailUrl.isNotBlank()) {
-                add(thumbnailUrl)
-            }
-            mediaItems.forEach { mi ->
-                if (mi.thumbnailUrl.isNotBlank()) add(mi.thumbnailUrl)
-            }
-
-            if (hasLocalMedia) add(localUrl)
-            if (isImageUrl(submittedUrl)) add(submittedUrl)
-            if (isImageUrl(canonicalUrl)) add(canonicalUrl)
-        }
-
-        return candidates
-            .asSequence()
-            .filter { it.isNotBlank() && !it.startsWith("file://", ignoreCase = true) }
-            .map { resolveUrl(baseUrl, it) }
-            .distinct()
-            .toList()
-    }
-
     fun resolveThumbnailUrl(baseUrl: String, cacheManager: MediaCacheManager? = null): String {
-        if (cacheManager != null && cacheManager.isItemCached(id)) {
+        if (cacheManager != null) {
             val cachedThumb = cacheManager.getCachedThumbnailFile(id)
             if (cachedThumb != null) {
                 return "file://${cachedThumb.absolutePath}"
@@ -202,13 +168,31 @@ data class ArchiveItem(
 
     companion object {
         private val VIDEO_PLATFORMS = setOf("tiktok", "douyin")
-        private val IMAGE_EXT_REGEX = Regex(".*\\.(jpg|jpeg|png|webp|gif)(\\?.*)?$", RegexOption.IGNORE_CASE)
 
         fun isVideoFilename(value: String): Boolean {
             if (value.isBlank()) return false
             val lower = value.substringBefore('?').substringBefore('#').lowercase()
             return lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm") ||
-                   lower.endsWith(".mkv") || lower.endsWith(".m4v")
+                lower.endsWith(".mkv") || lower.endsWith(".m4v")
+        }
+
+        internal fun buildCachedFallbackEntries(
+            files: List<java.io.File>,
+            defaultThumb: String
+        ): List<CarouselMediaEntry> {
+            return files.mapIndexed { idx, file ->
+                val isVid = isVideoFilename(file.name)
+                val fileUrl = "file://${file.absolutePath}"
+                CarouselMediaEntry(
+                    index = idx + 1,
+                    url = fileUrl,
+                    isVideo = isVid,
+                    filename = file.name,
+                    thumbnailUrl = if (isVid) defaultThumb else fileUrl,
+                    isLocal = true,
+                    size = file.length()
+                )
+            }
         }
 
         fun encodeUrlPath(raw: String): String {
@@ -265,8 +249,8 @@ data class ArchiveItem(
         if (value.isBlank()) return false
         val path = value.substringBefore('?').substringBefore('#').lowercase()
         return path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") ||
-               path.endsWith(".webp") || path.endsWith(".gif") || path.endsWith(".avif") ||
-               path.endsWith(".heic") || path.endsWith(".heif")
+            path.endsWith(".webp") || path.endsWith(".gif") || path.endsWith(".avif") ||
+            path.endsWith(".heic") || path.endsWith(".heif")
     }
 
     fun resolvePlayableMediaUrl(baseUrl: String, cacheManager: MediaCacheManager? = null): String {
@@ -281,13 +265,16 @@ data class ArchiveItem(
             }
         }
         if (hasLocalMedia) {
-            val fileUrl = if (localUrl.isNotBlank() && !localUrl.endsWith("thumb.jpg")) localUrl else (validLocalFiles.firstOrNull()?.url ?: "")
-            val trimmedBase = baseUrl.trimEnd('/')
-            val trimmedPath = fileUrl.trimStart('/')
-            return resolveUrl(baseUrl, "$trimmedBase/$trimmedPath")
+            val fileUrl = if (localUrl.isNotBlank() && !localUrl.endsWith("thumb.jpg")) {
+                localUrl
+            } else {
+                validLocalFiles.firstOrNull()?.url.orEmpty()
+            }
+            if (fileUrl.isNotBlank()) {
+                return resolveUrl(baseUrl, fileUrl)
+            }
         }
         val directUrl = submittedUrl.ifBlank { canonicalUrl }
-        // Only return if it's an actual direct playable media stream (not a webpage like tiktok.com/@user/video/...)
         val playableExts = listOf(".mp4", ".mov", ".webm", ".mkv", ".m4v", ".m3u8")
         if (playableExts.any { directUrl.contains(it, ignoreCase = true) }) {
             return directUrl
@@ -296,7 +283,7 @@ data class ArchiveItem(
     }
 
     /**
-     * Resolve all carousel media items for fullscreen viewing
+     * Resolve all carousel media items for fullscreen viewing.
      */
     fun resolveMediaList(baseUrl: String, cacheManager: MediaCacheManager? = null): List<CarouselMediaEntry> {
         val trimmedBase = baseUrl.trimEnd('/')
@@ -305,11 +292,7 @@ data class ArchiveItem(
         if (mediaItems.isNotEmpty()) {
             val localMap = validLocalFiles.associateBy { it.filename }
             return mediaItems.mapIndexed { idx, mi ->
-                val isVid = mi.type.equals("video", ignoreCase = true) ||
-                    mi.filename.endsWith(".mp4", ignoreCase = true) ||
-                    mi.filename.endsWith(".mov", ignoreCase = true) ||
-                    mi.filename.endsWith(".webm", ignoreCase = true) ||
-                    mi.filename.endsWith(".mkv", ignoreCase = true)
+                val isVid = mi.type.equals("video", ignoreCase = true) || isVideoFilename(mi.filename)
                 val cached = cacheManager?.getCachedFile(id, mi.filename)
                 val lf = localMap[mi.filename]
                 val isItemLocal = cached != null ||
@@ -317,8 +300,6 @@ data class ArchiveItem(
                     mi.isLocal
                 val itemSize = if (cached != null) cached.length() else ((lf?.size?.takeIf { it > 0 }) ?: mi.size.takeIf { it > 0 } ?: mi.fileSize)
 
-                // For videos: ONLY set playable fullUrl if the video is actually stored locally or cached on device!
-                // If it is cloud-only, url is blank so VideoPlayerPage does NOT trigger ExoPlayer / auto-download!
                 val rawMediaUrl = when {
                     cached != null -> "file://${cached.absolutePath}"
                     lf != null && lf.url.isNotBlank() -> resolveUrl(baseUrl, lf.url)
@@ -360,7 +341,7 @@ data class ArchiveItem(
                 CarouselMediaEntry(
                     index = idx + 1,
                     url = fullUrl,
-                    isVideo = lf.type == "video" || lf.filename.endsWith(".mp4", ignoreCase = true) || lf.filename.endsWith(".mov", ignoreCase = true),
+                    isVideo = lf.type == "video" || isVideoFilename(lf.filename),
                     filename = lf.filename,
                     thumbnailUrl = itemThumb,
                     isLocal = true,
@@ -369,10 +350,16 @@ data class ArchiveItem(
             }
         }
 
-        // Single fallback item
+        val cachedFiles = cacheManager?.getCachedMediaFiles(id).orEmpty()
+        if (cachedFiles.isNotEmpty()) {
+            return buildCachedFallbackEntries(cachedFiles, defaultThumb)
+        }
+
         val singleUrl = resolvePlayableMediaUrl(baseUrl, cacheManager)
         val defaultImgThumb = resolveThumbnailUrl(baseUrl, cacheManager).ifBlank { "$trimmedBase/media/$id/thumb.jpg" }
-        val isSingleLocal = hasLocalMedia || cacheManager?.isItemCached(id) == true
+        val isSingleLocal = singleUrl.startsWith("file://", ignoreCase = true) ||
+            hasLocalMedia ||
+            cacheManager?.isItemCached(id) == true
         val finalUrl = when {
             singleUrl.isNotBlank() -> singleUrl
             isImageUrl(submittedUrl) -> resolveUrl(baseUrl, submittedUrl)

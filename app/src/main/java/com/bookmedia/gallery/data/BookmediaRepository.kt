@@ -2,13 +2,6 @@ package com.bookmedia.gallery.data
 
 import com.bookmedia.gallery.model.AppVersionInfo
 import com.bookmedia.gallery.model.ArchiveItem
-import io.ktor.client.HttpClient
-import io.ktor.client.call.body
-import io.ktor.client.engine.okhttp.OkHttp
-import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.client.request.get
-import io.ktor.client.request.post
-import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -61,90 +54,37 @@ data class DownloadStatusResponse(
     val tasks: Map<String, DownloadTaskInfo> = emptyMap()
 )
 
+sealed interface FetchArchivesResult {
+    data object NotModified : FetchArchivesResult
+    data class Updated(val items: List<ArchiveItem>, val etag: String?) : FetchArchivesResult
+}
+
 class BookmediaRepository(
-    private var baseUrl: String = "http://192.168.18.11:8080",
-    private var authToken: String = "",
+    @Volatile private var baseUrl: String = ProfilePreferences.DEFAULT_URL,
+    @Volatile private var authToken: String = "",
     sharedClient: OkHttpClient? = null
 ) {
-
-    @Serializable
-    private data class ThumbnailResponse(
-        @SerialName("thumbnail_url") val thumbnailUrl: String = ""
-    )
-
-    suspend fun fetchDownloadStatus(): Result<DownloadStatusResponse> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.get("$baseUrl/api/downloads/status").body()
-        }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+        isLenient = true
     }
 
-    suspend fun startMediaDownload(rowId: Long, mediaIndex: Int): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val resp = client.post("$baseUrl/api/archives/$rowId/media/$mediaIndex/download")
-            if (resp.status.value !in 200..299) {
-                throw IllegalStateException("Failed to start media download: ${resp.status.value}")
-            }
-            Unit
-        }
-    }
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    suspend fun cancelMediaDownload(rowId: Long, mediaIndex: Int): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val resp = client.post("$baseUrl/api/archives/$rowId/media/$mediaIndex/cancel")
-            if (resp.status.value !in 200..299) {
-                throw IllegalStateException("Failed to cancel media download: ${resp.status.value}")
-            }
-            Unit
-        }
-    }
-
-    suspend fun cancelArchiveDownload(rowId: Long): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.post("$baseUrl/api/archives/$rowId/cancel")
-            Unit
-        }
-    }
-
-    private val baseOkHttp: OkHttpClient = (sharedClient ?: OkHttpClient.Builder()
+    private val okHttp: OkHttpClient = sharedClient ?: OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .build())
-        .newBuilder()
-        .addInterceptor { chain ->
-            val request = chain.request()
-            val token = authToken.trim()
-            val newRequest = if (token.isNotBlank()) {
-                request.newBuilder()
-                    .header("Authorization", "Bearer $token")
-                    .build()
-            } else {
-                request
-            }
-            chain.proceed(newRequest)
-        }
         .build()
 
     private val apkOkHttp: OkHttpClient by lazy {
-        baseOkHttp.newBuilder()
+        okHttp.newBuilder()
             .readTimeout(45, TimeUnit.SECONDS)
             .build()
     }
 
-    private val client = HttpClient(OkHttp) {
-        engine {
-            preconfigured = baseOkHttp
-        }
-        install(ContentNegotiation) {
-            json(Json {
-                ignoreUnknownKeys = true
-                coerceInputValues = true
-                isLenient = true
-            })
-        }
-    }
-
     fun updateBaseUrl(newUrl: String) {
-        baseUrl = newUrl.trimEnd('/')
+        baseUrl = newUrl.trim().trimEnd('/')
     }
 
     fun getBaseUrl(): String = baseUrl
@@ -155,17 +95,60 @@ class BookmediaRepository(
 
     fun getAuthToken(): String = authToken
 
-    suspend fun fetchArchives(): Result<List<ArchiveItem>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val response: List<ArchiveItem> = client.get("$baseUrl/api/archives?summary=1").body()
-            response
+    private fun newRequestBuilder(url: String): Request.Builder {
+        val builder = Request.Builder().url(url)
+        val token = authToken.trim()
+        if (token.isNotBlank() && OriginAuth.isSameOrigin(url, baseUrl)) {
+            builder.header("Authorization", "Bearer $token")
+        }
+        return builder
+    }
+
+    private inline fun <reified T> executeJson(request: Request): T {
+        okHttp.newCall(request).execute().use { response ->
+            val bodyText = response.body?.string().orEmpty()
+            if (response.code == 401) throw UnauthorizedException(bodyText.ifBlank { "Unauthorized" })
+            if (!response.isSuccessful) {
+                throw IllegalStateException("HTTP ${response.code}: ${bodyText.take(200)}")
+            }
+            return json.decodeFromString(bodyText)
         }
     }
 
+    suspend fun fetchDownloadStatus(): Result<DownloadStatusResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = newRequestBuilder("$baseUrl/api/downloads/status").get().build()
+            executeJson(req)
+        }
+    }
+
+    suspend fun fetchArchives(ifNoneMatch: String? = null): Result<FetchArchivesResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val reqBuilder = newRequestBuilder("$baseUrl/api/archives?summary=1").get()
+                if (!ifNoneMatch.isNullOrBlank()) {
+                    reqBuilder.header("If-None-Match", ifNoneMatch)
+                }
+                okHttp.newCall(reqBuilder.build()).execute().use { response ->
+                    if (response.code == 304) {
+                        return@runCatching FetchArchivesResult.NotModified
+                    }
+                    val bodyText = response.body?.string().orEmpty()
+                    if (response.code == 401) throw UnauthorizedException(bodyText.ifBlank { "Unauthorized" })
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("HTTP ${response.code}: ${bodyText.take(200)}")
+                    }
+                    val items: List<ArchiveItem> = json.decodeFromString(bodyText)
+                    val etag = response.header("ETag")
+                    FetchArchivesResult.Updated(items = items, etag = etag)
+                }
+            }
+        }
+
     suspend fun fetchArchiveDetail(rowId: Long): Result<ArchiveItem> = withContext(Dispatchers.IO) {
         runCatching {
-            val response: ArchiveItem = client.get("$baseUrl/api/archives/$rowId").body()
-            response
+            val req = newRequestBuilder("$baseUrl/api/archives/$rowId").get().build()
+            executeJson(req)
         }
     }
 
@@ -178,59 +161,30 @@ class BookmediaRepository(
                     put("thread_id", threadId)
                 }
             }.toString()
-            val request = Request.Builder()
-                .url("$baseUrl/api/submit")
-                .post(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            val req = newRequestBuilder("$baseUrl/api/submit")
+                .post(jsonPayload.toRequestBody(jsonMediaType))
                 .build()
-            baseOkHttp.newCall(request).execute().use { response ->
+            okHttp.newCall(req).execute().use { response ->
                 val respText = response.body?.string() ?: "OK"
-                if (response.code == 401) {
-                    throw UnauthorizedException(respText)
-                }
-                if (!response.isSuccessful) {
-                    throw IllegalStateException(respText)
-                }
+                if (response.code == 401) throw UnauthorizedException(respText)
+                if (!response.isSuccessful) throw IllegalStateException(respText.ifBlank { "HTTP ${response.code}" })
                 respText
             }
         }
     }
 
-    suspend fun triggerLocalDownload(rowId: Long): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.post("$baseUrl/api/archives/$rowId/download-local")
-            Unit
-        }
-    }
-
-    suspend fun deleteLocalMedia(rowId: Long): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.post("$baseUrl/api/archives/$rowId/delete-local")
-            Unit
-        }
-    }
-
-    suspend fun fetchThumbnail(rowId: Long): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val response: ThumbnailResponse = client.post("$baseUrl/api/archives/$rowId/fetch-thumbnail").body()
-            response.thumbnailUrl
-        }
-    }
-
     suspend fun fetchAppVersion(): Result<AppVersionInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val response: AppVersionInfo = client.get("$baseUrl/api/app/version").body()
-            response
+            val req = newRequestBuilder("$baseUrl/api/app/version").get().build()
+            executeJson(req)
         }
     }
 
     suspend fun fetchAuthStatus(): Result<AuthStatusResponse> = withContext(Dispatchers.IO) {
         runCatching {
-            client.get("$baseUrl/api/auth/status").body()
+            val req = newRequestBuilder("$baseUrl/api/auth/status").get().build()
+            executeJson(req)
         }
-    }
-
-    suspend fun checkAuthStatus(): Result<Boolean> = withContext(Dispatchers.IO) {
-        fetchAuthStatus().map { it.authenticated }
     }
 
     suspend fun downloadApk(
@@ -249,8 +203,13 @@ class BookmediaRepository(
             destinationFile.parentFile?.mkdirs()
             val tempFile = File(destinationFile.parentFile, "${destinationFile.name}.download")
 
-            val request = Request.Builder().url(fullUrl).build()
-            apkOkHttp.newCall(request).execute().use { response ->
+            val reqBuilder = Request.Builder().url(fullUrl)
+            val token = authToken.trim()
+            if (token.isNotBlank() && OriginAuth.isSameOrigin(fullUrl, baseUrl)) {
+                reqBuilder.header("Authorization", "Bearer $token")
+            }
+
+            apkOkHttp.newCall(reqBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) {
                     throw IllegalStateException("Server returned HTTP ${response.code}")
                 }
@@ -276,7 +235,10 @@ class BookmediaRepository(
 
             if (tempFile.exists() && tempFile.length() > 0) {
                 if (destinationFile.exists()) destinationFile.delete()
-                tempFile.renameTo(destinationFile)
+                if (!tempFile.renameTo(destinationFile)) {
+                    tempFile.delete()
+                    throw IllegalStateException("Failed to finalize downloaded APK")
+                }
                 destinationFile
             } else {
                 tempFile.delete()

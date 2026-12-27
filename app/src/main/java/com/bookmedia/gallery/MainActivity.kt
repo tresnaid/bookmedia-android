@@ -61,9 +61,10 @@ class MainActivity : ComponentActivity() {
             val picture = uri.getQueryParameter("picture").orEmpty()
             val role = uri.getQueryParameter("role").orEmpty()
             val error = uri.getQueryParameter("error").orEmpty()
+            val returnedState = uri.getQueryParameter("state") ?: uri.getQueryParameter("appState")
             intent.data = null
             intent.action = null
-            viewModel.handleOAuthCallback(token, email, name, role, error, picture) { message ->
+            viewModel.handleOAuthCallback(token, email, name, role, error, picture, returnedState) { message ->
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             }
             return
@@ -72,7 +73,6 @@ class MainActivity : ComponentActivity() {
 
         val sharedText = extractSharedText(intent)
         if (!sharedText.isNullOrBlank()) {
-            // Clear action so activity recreation / rotation doesn't re-submit
             intent.action = null
             viewModel.handleSharedText(sharedText) { message ->
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 if [ -d "/home/tresnaid/.tools/jdk-21" ]; then
     export JAVA_HOME="/home/tresnaid/.tools/jdk-21"
@@ -22,30 +22,42 @@ elif [ -d "/opt/gradle/bin" ]; then
 fi
 
 cd /home/tresnaid/project/bookmedia-android
-mkdir -p keystore
-if [ ! -f "keystore/archie.keystore" ]; then
-    echo "Generating permanent signing keystore..."
-    keytool -genkey -v -keystore keystore/archie.keystore \
-        -alias archie -keyalg RSA -keysize 2048 -validity 10000 \
-        -storepass archieapp -keypass archieapp \
-        -dname "CN=archie, OU=bookmedia, O=bookmedia, L=City, ST=State, C=US"
+
+if [ ! -f "keystore/archie.keystore" ] || [ ! -f "keystore.properties" ]; then
+    if [ -z "${ARCHIE_KEYSTORE_PASSWORD:-}" ]; then
+        echo "ERROR: Missing keystore/archie.keystore or keystore.properties (and ARCHIE_KEYSTORE_PASSWORD is unset)." >&2
+        exit 1
+    fi
+fi
+
+if [ -x "./gradlew" ]; then
+    GRADLE_CMD="./gradlew"
+else
+    GRADLE_CMD="gradle"
 fi
 
 echo "Building Release APK..."
-gradle assembleRelease --no-daemon
+"$GRADLE_CMD" assembleRelease --no-daemon
 
 APK_OUT="app/build/outputs/apk/release/app-release.apk"
-if [ -f "$APK_OUT" ]; then
-    echo "Copying APK to distribution locations..."
-    cp "$APK_OUT" /home/tresnaid/project/bookmedia-gallery.apk 2>/dev/null || true
-    cp "$APK_OUT" /home/tresnaid/project/bookmedia/src/bookmedia/web/archie.apk 2>/dev/null || true
-    mkdir -p /home/tresnaid/project/bookmedia/data/media/0 2>/dev/null || true
-    cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/0/archie.apk 2>/dev/null || true
-    mkdir -p /home/tresnaid/project/bookmedia/data/media/apk 2>/dev/null || true
-    cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/apk/archie.apk 2>/dev/null || true
-    cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/apk/bookmedia-gallery.apk 2>/dev/null || true
-    mkdir -p /home/tresnaid/project/apk_serve 2>/dev/null || true
-    cp "$APK_OUT" /home/tresnaid/project/apk_serve/bookmedia-gallery.apk 2>/dev/null || true
+if [ ! -f "$APK_OUT" ]; then
+    echo "ERROR: Expected APK not found at $APK_OUT" >&2
+    exit 1
+fi
+
+echo "Copying APK to distribution locations..."
+cp "$APK_OUT" /home/tresnaid/project/bookmedia-gallery.apk
+mkdir -p /home/tresnaid/project/bookmedia/src/bookmedia/web
+cp "$APK_OUT" /home/tresnaid/project/bookmedia/src/bookmedia/web/archie.apk
+mkdir -p /home/tresnaid/project/bookmedia/data/media/0
+cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/0/archie.apk
+mkdir -p /home/tresnaid/project/bookmedia/data/media/apk
+cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/apk/archie.apk
+cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/apk/bookmedia-gallery.apk
+if [ -d /home/tresnaid/project/apk_serve ] && [ -w /home/tresnaid/project/apk_serve ]; then
+    cp "$APK_OUT" /home/tresnaid/project/apk_serve/bookmedia-gallery.apk
+else
+    echo "Note: Skipping /home/tresnaid/project/apk_serve (not writable)." >&2
 fi
 
 echo "=== Build finished! ==="

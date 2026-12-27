@@ -9,11 +9,9 @@
     @kotlinx.serialization.SerialName <fields>;
 }
 
-# OkHttp & Ktor gentle rules
+# OkHttp optional dependency warnings
 -dontwarn okhttp3.**
 -dontwarn okio.**
--dontwarn org.slf4j.**
--dontwarn io.ktor.**
 
-# Media3 ExoPlayer keep rules
+# Media3 ExoPlayer keep rules (prevents R8 from breaking internal playback/UI paths)
 -keep class androidx.media3.** { *; }
