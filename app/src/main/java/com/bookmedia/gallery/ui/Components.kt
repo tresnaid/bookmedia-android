@@ -77,7 +77,7 @@ internal fun PrivacyBlurOverlay(enabled: Boolean, showIcon: Boolean = false) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF1E1715).copy(alpha = veilAlpha)),
+            .background(Color(0xFF17191A).copy(alpha = veilAlpha)),
         contentAlignment = Alignment.Center
     ) {
         if (showIcon || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
@@ -475,7 +475,7 @@ internal fun MediaBreakdownBadge(
 ) {
     Surface(
         shape = RoundedCornerShape(4.dp),
-        color = Color(0xFF1E1715).copy(alpha = 0.88f),
+        color = Color(0xFF17191A).copy(alpha = 0.88f),
         modifier = modifier
     ) {
         Row(

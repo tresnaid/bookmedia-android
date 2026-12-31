@@ -105,7 +105,7 @@ internal fun VerticalAlbumReaderScreen(
         fullscreenVideo = null
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF120E0D))) {
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0B0C0D))) {
         if (mediaList.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -113,7 +113,7 @@ internal fun VerticalAlbumReaderScreen(
                     .padding(top = systemBarsPadding.calculateTopPadding() + 60.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text("No media files available in this album", color = Color(0xFFA89F91), fontSize = 14.sp)
+                Text("No media files available in this album", color = Color(0xFF9CA3A8), fontSize = 14.sp)
             }
         } else {
             val listState = rememberLazyListState()
@@ -258,12 +258,12 @@ internal fun VerticalAlbumReaderScreen(
                                 Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(imageAspectRatio!!)
-                                    .background(Color(0xFF161211))
+                                    .background(Color(0xFF121415))
                             } else {
                                 Modifier
                                     .fillMaxWidth()
                                     .height(280.dp)
-                                    .background(Color(0xFF161211))
+                                    .background(Color(0xFF121415))
                             }
 
                             Box(modifier = containerModifier, contentAlignment = Alignment.Center) {
@@ -323,7 +323,7 @@ internal fun VerticalAlbumReaderScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .background(Color(0xFF1E1715).copy(alpha = 0.95f))
+                .background(Color(0xFF17191A).copy(alpha = 0.95f))
                 .padding(top = systemBarsPadding.calculateTopPadding())
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically

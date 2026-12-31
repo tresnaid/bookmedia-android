@@ -64,6 +64,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -110,6 +113,7 @@ internal class SharedPlayerController(
     var player: ExoPlayer? = null
         private set
     @Volatile var isInFullscreen: Boolean = false
+    @Volatile var isHostActive: Boolean = true
 
     fun acquire(videoUrl: String, authToken: String): ExoPlayer {
         val existing = player
@@ -146,12 +150,19 @@ internal class SharedPlayerController(
                 setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 setMediaItem(MediaItem.fromUri(mediaUri))
                 prepare()
-                playWhenReady = true
+                playWhenReady = isHostActive
             }
         currentUrl = videoUrl
         currentToken = authToken
         player = created
         return created
+    }
+
+    fun pause() {
+        player?.let {
+            it.playWhenReady = false
+            it.pause()
+        }
     }
 
     fun releaseIfOwner(videoUrl: String) {
@@ -175,11 +186,28 @@ internal class SharedPlayerController(
 @Composable
 internal fun rememberSharedPlayerController(baseUrl: String): SharedPlayerController {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val controller = remember(context, baseUrl) {
         SharedPlayerController(context.applicationContext, baseUrl)
     }
-    DisposableEffect(controller) {
-        onDispose { controller.release() }
+    DisposableEffect(controller, lifecycleOwner) {
+        val lifecycle = lifecycleOwner.lifecycle
+        controller.isHostActive = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> controller.isHostActive = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    controller.isHostActive = false
+                    controller.pause()
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            controller.release()
+        }
     }
     return controller
 }

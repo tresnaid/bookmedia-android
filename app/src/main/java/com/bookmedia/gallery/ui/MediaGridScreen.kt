@@ -87,7 +87,7 @@ internal fun GalleryMediaTopBar(
                 onClick = onToggleBlurMedia,
                 modifier = Modifier
                     .size(36.dp)
-                    .background(if (isBlurMedia) Color(0xFFF3E2E2) else Color.Transparent, RoundedCornerShape(8.dp))
+                    .background(if (isBlurMedia) Color(0xFFF2DEDB) else Color.Transparent, RoundedCornerShape(8.dp))
             ) {
                 Icon(
                     imageVector = if (isBlurMedia) Icons.Default.VisibilityOff else Icons.Default.Visibility,
@@ -122,7 +122,7 @@ internal fun GalleryMediaTopBar(
                 onClick = onToggleFavoritesOnly,
                 modifier = Modifier
                     .size(36.dp)
-                    .background(if (isFavoritesOnly) Color(0xFFF3E2E2) else Color.Transparent, RoundedCornerShape(8.dp))
+                    .background(if (isFavoritesOnly) Color(0xFFF2DEDB) else Color.Transparent, RoundedCornerShape(8.dp))
             ) {
                 Icon(
                     imageVector = if (isFavoritesOnly) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -302,7 +302,7 @@ internal fun MediaGridThumbnail(
                 }
                 Surface(
                     shape = RoundedCornerShape(4.dp),
-                    color = Color(0xFF1E1715).copy(alpha = 0.88f)
+                    color = Color(0xFF17191A).copy(alpha = 0.88f)
                 ) {
                     Icon(
                         imageVector = if (item.isVideo) Icons.Default.Videocam else Icons.Default.Image,

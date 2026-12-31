@@ -164,7 +164,7 @@ internal fun MediaViewerOverlay(
                 alpha = 1f - (progress * 0.5f)
                 translationY = offsetY.value
             }
-            .background(Color(0xFF2D2420))
+            .background(Color(0xFF24282B))
             .draggable(
                 state = draggableState,
                 orientation = Orientation.Vertical,
@@ -285,7 +285,7 @@ internal fun MediaViewerOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
-                        .background(Color(0xFF2D2420).copy(alpha = 0.92f))
+                        .background(Color(0xFF24282B).copy(alpha = 0.92f))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -348,7 +348,7 @@ internal fun MediaViewerOverlay(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFF201816).copy(alpha = 0.96f))
+                                .background(Color(0xFF181B1D).copy(alpha = 0.96f))
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -407,7 +407,7 @@ internal fun MediaViewerOverlay(
                                     if (item.text.isNotBlank() && item.text != item.effectiveTitle) {
                                         Text(
                                             text = item.text,
-                                            color = Color(0xFFD8CEC7),
+                                            color = Color(0xFFCFD4D7),
                                             fontSize = 12.sp,
                                             maxLines = 3,
                                             overflow = TextOverflow.Ellipsis

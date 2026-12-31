@@ -408,7 +408,7 @@ private fun CreatorAlbumItemCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(4f / 5f)
-                    .background(Color(0xFF141110)),
+                    .background(Color(0xFF101213)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(

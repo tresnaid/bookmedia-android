@@ -78,7 +78,7 @@ internal fun BrowseOptionsSheet(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF2A201C).copy(alpha = 0.55f))
+            .background(Color(0xFF17191A).copy(alpha = 0.55f))
             .clickable(onClick = onDismiss),
         contentAlignment = Alignment.BottomCenter
     ) {

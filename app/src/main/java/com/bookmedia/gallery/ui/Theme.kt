@@ -8,13 +8,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-val BackgroundLight = Color(0xFFFBF8F2)
-val SurfaceLight = Color(0xFFFFFDF9)
-val SurfaceElevated = Color(0xFFF2E9DA)
-val BorderSubtle = Color(0xFFC9BBAA)
-val TextPrimary = Color(0xFF2A201C)
-val TextSecondary = Color(0xFF6E6057)
-val Accent = Color(0xFF7A1F2B)
+val BackgroundLight = Color(0xFFECEEEF)
+val SurfaceLight = Color(0xFFF7F8F8)
+val SurfaceElevated = Color(0xFFE1E4E6)
+val BorderSubtle = Color(0xFFC5CACD)
+val TextPrimary = Color(0xFF17191A)
+val TextSecondary = Color(0xFF565C60)
+val Accent = Color(0xFFB83227)
 
 val GalleryColorScheme = lightColorScheme(
     primary = Accent,

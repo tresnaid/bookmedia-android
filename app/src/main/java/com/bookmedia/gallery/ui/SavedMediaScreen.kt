@@ -183,7 +183,7 @@ internal fun SavedMediaScreen(
                                     modifier = Modifier
                                         .size(54.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xFF1E1715)),
+                                        .background(Color(0xFF17191A)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (thumbUrl.isNotBlank()) {
