@@ -14,14 +14,14 @@ A focused Android gallery companion for Archie, built with native Jetpack Compos
 
 ## Project Structure
 ```
-bookmedia-android/
+archie-android/
 ├── app/
 │   ├── src/main/
 │   │   ├── AndroidManifest.xml
-│   │   └── java/com/bookmedia/gallery/
+│   │   └── java/id/tresna/archie/
 │   │       ├── MainActivity.kt
 │   │       ├── model/ArchiveItem.kt
-│   │       ├── data/BookmediaRepository.kt
+│   │       ├── data/ArchieRepository.kt
 │   │       └── ui/
 │   │           ├── Theme.kt
 │   │           ├── GalleryViewModel.kt
@@ -33,7 +33,7 @@ bookmedia-android/
 ```
 
 ## How to Build & Run
-1. Open [`/home/tresnaid/project/bookmedia-android`](file:///home/tresnaid/project/bookmedia-android) in **Android Studio**.
+1. Open [`/home/tresnaid/project/archie-android`](file:///home/tresnaid/project/archie-android) in **Android Studio**.
 2. Sync Gradle dependencies.
 3. Run on your Android emulator or physical device.
 4. Open Browse options, then Server profiles, to configure an Archie host URL (for example `http://192.168.1.x:8080`, or `http://10.0.2.2:8080` in the Android emulator).

@@ -3,8 +3,8 @@
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** { *** Companion; }
 -keepclasseswithmembers class kotlinx.serialization.json.** { kotlinx.serialization.KSerializer serializer(...); }
--keep,includedescriptorclasses class com.bookmedia.gallery.model.**$$serializer { *; }
--keep,includedescriptorclasses class com.bookmedia.gallery.data.**$$serializer { *; }
+-keep,includedescriptorclasses class id.tresna.archie.model.**$$serializer { *; }
+-keep,includedescriptorclasses class id.tresna.archie.data.**$$serializer { *; }
 -keepclassmembers class * {
     @kotlinx.serialization.SerialName <fields>;
 }

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 if [ -d "/home/tresnaid/.tools/jdk-21" ]; then
     export JAVA_HOME="/home/tresnaid/.tools/jdk-21"
 elif [ -d "/usr/lib/jvm/java-21-openjdk-amd64" ]; then
@@ -21,7 +23,7 @@ elif [ -d "/opt/gradle/bin" ]; then
     export PATH="/opt/gradle/bin:$PATH"
 fi
 
-cd /home/tresnaid/project/bookmedia-android
+cd "$SCRIPT_DIR"
 
 if [ ! -f "keystore/archie.keystore" ] || [ ! -f "keystore.properties" ]; then
     if [ -z "${ARCHIE_KEYSTORE_PASSWORD:-}" ]; then
@@ -45,19 +47,47 @@ if [ ! -f "$APK_OUT" ]; then
     exit 1
 fi
 
-echo "Copying APK to distribution locations..."
-cp "$APK_OUT" /home/tresnaid/project/bookmedia-gallery.apk
-mkdir -p /home/tresnaid/project/bookmedia/src/bookmedia/web
-cp "$APK_OUT" /home/tresnaid/project/bookmedia/src/bookmedia/web/archie.apk
-mkdir -p /home/tresnaid/project/bookmedia/data/media/0
-cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/0/archie.apk
-mkdir -p /home/tresnaid/project/bookmedia/data/media/apk
-cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/apk/archie.apk
-cp "$APK_OUT" /home/tresnaid/project/bookmedia/data/media/apk/bookmedia-gallery.apk
-if [ -d /home/tresnaid/project/apk_serve ] && [ -w /home/tresnaid/project/apk_serve ]; then
-    cp "$APK_OUT" /home/tresnaid/project/apk_serve/bookmedia-gallery.apk
-else
-    echo "Note: Skipping /home/tresnaid/project/apk_serve (not writable)." >&2
+ARCHIE_ROOT="${ARCHIE_ROOT:-/home/tresnaid/project/archie}"
+echo "Copying APK to Archie distribution locations..."
+mkdir -p "$ARCHIE_ROOT/src/archie/web"
+cp "$APK_OUT" "$ARCHIE_ROOT/src/archie/web/archie.apk"
+mkdir -p "$ARCHIE_ROOT/data/media/0"
+cp "$APK_OUT" "$ARCHIE_ROOT/data/media/0/archie.apk"
+mkdir -p "$ARCHIE_ROOT/data/media/apk"
+cp "$APK_OUT" "$ARCHIE_ROOT/data/media/apk/archie.apk"
+
+# Publish to Hangar storefront so new users and clients always get the latest build.
+HANGAR_URL="${HANGAR_URL:-https://hangar.tresnaid.space}"
+HANGAR_APP_ID="${HANGAR_APP_ID:-9e14a07265c54223}"
+if [ "${SKIP_HANGAR:-0}" != "1" ]; then
+    echo "Publishing APK to Hangar (${HANGAR_URL}/api/apps/${HANGAR_APP_ID})..."
+    AUTH_ARGS=()
+    TOKEN="${HANGAR_API_TOKEN:-}"
+    if [ -z "$TOKEN" ]; then
+        for tf in "${HANGAR_API_TOKEN_FILE:-}" "/mnt/c/Users/gtdwi/.hangar/admin-token.txt" "$HOME/.hangar/admin-token.txt"; do
+            if [ -n "$tf" ] && [ -r "$tf" ]; then
+                TOKEN="$(tr -d '\r\n' < "$tf")"
+                break
+            fi
+        done
+    fi
+    if [ -n "$TOKEN" ]; then
+        AUTH_ARGS=(-H "Authorization: Bearer ${TOKEN}")
+    fi
+    if curl -fsS --max-time 120 -X PUT "${HANGAR_URL%/}/api/apps/${HANGAR_APP_ID}" \
+        "${AUTH_ARGS[@]}" \
+        -F "source_type=upload" \
+        -F "name=archie" \
+        -F "collection=own" \
+        -F "kind=app" \
+        -F "category=Media" \
+        -F "platform=phone" \
+        -F "apk_file=@${APK_OUT};filename=archie.apk"; then
+        echo ""
+        echo "Hangar updated successfully."
+    else
+        echo "WARNING: Failed to publish APK to Hangar. Run manually once reachable or with HANGAR_API_TOKEN set." >&2
+    fi
 fi
 
 echo "=== Build finished! ==="

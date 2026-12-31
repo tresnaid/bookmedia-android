@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "BookmediaGallery"
+rootProject.name = "Archie"
 include(":app")

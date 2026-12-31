@@ -19,15 +19,15 @@ fun signingProp(propKey: String, envKey: String): String? =
         ?: keystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
 
 android {
-    namespace = "com.bookmedia.gallery"
+    namespace = "id.tresna.archie"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.bookmedia.gallery"
+        applicationId = "id.tresna.archie"
         minSdk = 26
         targetSdk = 35
-        versionCode = 74
-        versionName = "0.3.66"
+        versionCode = 75
+        versionName = "0.3.67"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
